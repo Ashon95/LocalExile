@@ -301,6 +301,12 @@ public static class InstanceEntities
     public static byte[] ComponentUpdate(uint entityId, byte componentIndex, byte[] data) =>
         new LoginWriter().U16(ComponentUpdateId).U32(entityId).U32(0).U16(0).Blob([componentIndex, .. data]).ToArray();
 
+    /// <summary>S→C 0x02bc MinimapIcon update (slot 20 0x141e75c60): flags 0x06 (has_hidden_override | is_hidden)
+    /// hides the icon in place and prevents Minimap::OnEntityRemoved (0x142193210) from detaching and pinning sticky
+    /// (<c>MinimapIcons.__col3 == 0</c>) icons when a 0x02bd removal follows.</summary>
+    public static byte[] HideMinimapIcon(uint entityId, byte componentIndex) =>
+        ComponentUpdate(entityId, componentIndex, [0x06]);
+
     /// <summary>
     /// S→C 0x2c1 (world group, factory 0x1421cda1c, class 0x1435e81c8, read 0x141fe6dd0; world handler
     /// 0x14218f011 → 0x141dedf80): live base-data KV update. 10-byte object header (u32 entity id, u32 order key,
@@ -940,12 +946,12 @@ public sealed record AreaTransitionObject(int GridX, int GridY, ushort Destinati
     public static readonly string[] ComponentOrder =
         ["Positioned", "Animated", "AreaTransition", "Stats", "ObjectMagicProperties", "MinimapIcon", "InteractionAction"];
 
-    /// <summary>Whether a type with these components (BaseEvents reads nothing) can use this blob:
+    /// <summary>Whether a type with these components (BaseEvents and ControlZone read nothing) can use this blob:
     /// <see cref="ComponentOrder"/> or <see cref="ComponentOrder"/> followed by a trailing <c>StateMachine</c>. Types
     /// that add other components (e.g. Transitionable) cannot: see AreaTransitionCatalog.Resolve in the Gateway.</summary>
     public static bool CanSerialize(IEnumerable<string> components)
     {
-        var list = components.Where(c => c != "BaseEvents").ToArray();
+        var list = components.Where(c => c is not ("BaseEvents" or "ControlZone")).ToArray();
         return list.SequenceEqual(ComponentOrder)
             || list.Length == ComponentOrder.Length + 1
                 && list[..ComponentOrder.Length].SequenceEqual(ComponentOrder)
@@ -1046,6 +1052,11 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
     /// <summary>The Mercenary component, which every Mercenaries variety reads: one u16, the HASH16 of the MercenaryBuilds row the
     /// client shows the mercenary as.</summary>
     public ushort MercenaryBuild { get; init; }
+    /// <summary>Optional <c>MinimapIcons.dat</c> 1-based override (<c>MinimapIcon</c> flags bit 0 + u16 LE); 0 leaves the
+    /// type's default icon unset.</summary>
+    public ushort MinimapIcon { get; init; }
+    /// <summary>Writes <c>MinimapIcon</c> flags <c>0x06</c> (override + hidden) at creation so the client shows no icon.</summary>
+    public bool HideMinimapIcon { get; init; }
     /// <summary>The Actor's native stance byte, retained in an instance's creation snapshot.</summary>
     public byte ActorStance { get; init; }
     /// <summary>Clip index within <see cref="PlayerObject.DeadPoseAnimation"/> when created dead (<c>Life == 0</c>).</summary>
@@ -1091,6 +1102,10 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
         ["Positioned", "Stats", "ObjectMagicProperties", "BaseEvents", "Pathfinding", "Buffs", "Life", "Animated",
          "Inventories", "Actor", "Monster"];
 
+    // Anomaly actors have an Actor and Life but no Monster variety or inventory component.
+    public static IReadOnlyList<string> AnomalyComponents { get; } = Array.AsReadOnly(
+        new[] { "Positioned", "Stats", "Buffs", "Life", "BaseEvents", "Animated", "Pathfinding", "StateMachine", "Actor" });
+
     /// <summary>Components a type may add after the base list that this blob can write. StateMachine (per-type state
     /// lists from the .ot) needs <see cref="StateMachineData"/>; DiesAfterTime's primary vtable 0x1435a7888 and Timer's
     /// only vtable 0x1435ab790 (Solaris and Lunaris, The Harbour Bridge) have a bare `ret` slot 17, so they read nothing;
@@ -1126,8 +1141,10 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
     /// <param name="chain">The type's .ot chain (object-types.json). A lineage-gated extra is allowed only when
     /// the chain includes its base type; null or empty allows none.</param>
     public static bool CanSerialize(IReadOnlyList<string> components, bool haveStateMachine = false, IReadOnlyList<string>? chain = null) =>
-        components.Count >= BaseComponents.Length && components.Take(BaseComponents.Length).SequenceEqual(BaseComponents) &&
-        components.Skip(BaseComponents.Length).All(c => (Extras.Contains(c) || c == "ControlZone" || IsLineageExtra(c, chain)) && (c != "StateMachine" || haveStateMachine));
+        haveStateMachine && components.SequenceEqual(AnomalyComponents)
+        || components.Count >= BaseComponents.Length && components.Take(BaseComponents.Length).SequenceEqual(BaseComponents)
+        && components.Skip(BaseComponents.Length).All(c => (Extras.Contains(c) || c == "ControlZone" || IsLineageExtra(c, chain))
+            && (c != "StateMachine" || haveStateMachine));
 
     public byte[] Blob()
     {
@@ -1183,7 +1200,11 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
                 // State 0 is invalid: the post-create slot 0x1421c9060 runs event [(state − 1) × 0x18] and crashed in the
                 // event interpreter (0x141df0e19).
                 case "Transitionable": w.U8((byte)(TransitionState & 0x7f)); break;
-                case "MinimapIcon": w.U8(0); break;      // slot 20 0x141e75c60: u8 flags
+                case "MinimapIcon":
+                    if (HideMinimapIcon) w.U8(0x06);
+                    else if (MinimapIcon > 0) w.U8(1).U16(MinimapIcon);
+                    else w.U8(0);
+                    break;      // slot 20 0x141e75c60: u8 flags (bit 0 -> u16 icon override, 0x06 -> hidden)
                 // A boss that speaks (Fairgraves, Merveil, the Siren: their .ot chain reads NPC after Transitionable): the NPC
                 // component's two bytes as NpcObject writes them, without dialogue (+0x20 0: no NPCTalk rows offered) and
                 // no component that must be alive (+0x21 0xff), 17-npcs.md.

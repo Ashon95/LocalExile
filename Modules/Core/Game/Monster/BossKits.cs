@@ -142,6 +142,20 @@ public static class BossKits
     internal static bool IsUnsafeGenericTarget(int effect) =>
         EntityOrAllyOnlyTargets.Contains(effect) || SkillCatalog.ActionTypeId(effect) == "MaligaroVanish";
 
+    /// <summary>True when a standalone skill carries <c>distribute_projectiles_over_contact_points</c> (stat 8480)
+    /// and its <c>GrantedEffects.Animation</c> pool is absent from the variety's extracted <c>monster_contact_clips</c>.
+    /// In 3.29.3c/d, <c>ProjectileAction::StartAnimation</c> (+0x1BA5E6A) dereferences the active animation clip
+    /// unchecked after <c>Actor::PlayAnimation</c> leaves it NULL, crashing the client in Lockstep (e.g. Vruun's
+    /// triggered child <c>MPWWildBreachBossFingerProjectile</c> whose <c>SpellProjectile</c> pool is absent from
+    /// <c>wildbreachboss.ao</c>).</summary>
+    internal static bool IsMissingContactAnimationPool(SkillCatalog catalog, MonsterCatalog.Variety variety, int effect)
+    {
+        if (!catalog.DistributesProjectilesOverContactPoints(effect) || !catalog.HasMonsterContacts(variety.Id))
+            return false;
+        string? animKey = SkillCatalog.EffectAnimationName(effect) ?? catalog.MonsterProjectile(effect)?.AnimationKey;
+        return !string.IsNullOrEmpty(animKey) && catalog.MonsterContactPool(variety.Id, animKey) is null;
+    }
+
     /// <summary>Whether one granted effect is something the ordinary AI can play as an action (the test <see cref="Effects"/>
     /// applies to each of a variety's effects), for a caller whose effects do not come from the variety's own list: a
     /// mercenary's build skills.</summary>
@@ -149,7 +163,7 @@ public static class BossKits
     {
         if (SolarisLunaris.IsBody(variety) && effect is 6739 or 6740) return false;
         if (effect < 0 || catalog.CastsOnDeath(effect) || IsDamageTakenTrigger(catalog, effect)
-            || IsUnsafeGenericTarget(effect)
+            || IsUnsafeGenericTarget(effect) || IsMissingContactAnimationPool(catalog, variety, effect)
             // A summon's movement attack is how it reaches the player (Doubt's spider MonsterFlickerStrike); a boss
             // keeps only its non-movement skills.
             || (catalog.IsMovement(effect) && !(forSummon && catalog.IsAttack(effect)))
@@ -215,9 +229,10 @@ public static class BossKits
     /// its barrage, teleport and damage-taken trigger marks, and only the ones that do something. The variety's own default
     /// attack is not put in front: for a mercenary variety that attack is the effect it leaves by.</summary>
     public static IReadOnlyList<MonsterKitSkill> KitFromEffects(Player conn, MonsterCatalog.Variety variety, byte level,
-        IReadOnlyList<int> effects)
+        IReadOnlyList<int> effects, MonsterModEffects? modifiers = null, bool keepUnshaped = false)
     {
-        var kit = BuildKit(conn, variety, level, UniqueOrder(SkillsFor(conn), variety, effects), null, unique: true, keepFirst: false);
+        var kit = BuildKit(conn, variety, level, UniqueOrder(SkillsFor(conn), variety, effects, keepUnshaped), null,
+            unique: true, keepFirst: false, modifiers: modifiers, keepUnshaped: keepUnshaped);
         if (kit.Count <= 1 || (kit[0].Attack.Use is null && kit[0].TriggerThreshold == 0 && kit[0].CooldownSeconds <= 0))
             return kit;
         // Put a direct attack at slot 0 (preferring zero cooldown): SpawnMonster and walk-up fallbacks treat kit[0] as
@@ -262,7 +277,8 @@ public static class BossKits
 
     /// <summary>The candidates a unique plays, in the order of <see cref="UniqueEffects"/>: the usable ones, then the shaped ones,
     /// then the triggers on damage taken. Never the effect a mercenary leaves by.</summary>
-    public static IReadOnlyList<int> UniqueOrder(SkillCatalog catalog, MonsterCatalog.Variety variety, IReadOnlyList<int> candidates)
+    public static IReadOnlyList<int> UniqueOrder(SkillCatalog catalog, MonsterCatalog.Variety variety, IReadOnlyList<int> candidates,
+        bool includeCompanionExtras = false)
     {
         bool allowCombos = !IsBossControllerVariety(variety);
         List<int> effects = [];
@@ -278,9 +294,15 @@ public static class BossKits
             foreach (int effect in candidates)
                 if (effect >= 0 && !effects.Contains(effect) && !catalog.CastsOnDeath(effect) && !IsLeavePortal(catalog, effect)
                     && !IsUnsafeGenericTarget(effect)
+                    && !IsMissingContactAnimationPool(catalog, variety, effect)
                     && !(MonsterKitHooks.HasEffectFilters && !MonsterKitHooks.AllowEffect(variety, effect, catalog.EffectId(effect)))
                     && IsDamageTakenTrigger(catalog, effect) == trigger
-                    && (MonsterSkills.ShapeOf(catalog, effect) is not null || trigger && (catalog.IsAttack(effect) || catalog.IsSpell(effect))))
+                    && (MonsterSkills.ShapeOf(catalog, effect) is not null
+                        || (includeCompanionExtras && !trigger && !catalog.IsAura(effect)
+                            && catalog.EffectId(effect) != "DoLiterallyNothing"
+                            && (catalog.HasType(effect, "Mark") || catalog.HasType(effect, "Trapped")
+                                || catalog.HasType(effect, "SummonsTotem")))
+                        || trigger && (catalog.IsAttack(effect) || catalog.IsSpell(effect))))
                     effects.Add(effect);
         return effects;
     }
@@ -334,7 +356,7 @@ public static class BossKits
     /// it does (it is the monster's own default attack); without it every entry must do something.</summary>
     static IReadOnlyList<MonsterKitSkill> BuildKit(Player player, MonsterCatalog.Variety variety, byte level,
         IReadOnlyList<int> effects, MonsterAttack? defaultAttack, bool unique, bool keepFirst,
-        MonsterModEffects? modifiers = null, double mapDamage = 1)
+        MonsterModEffects? modifiers = null, double mapDamage = 1, bool keepUnshaped = false)
     {
         var catalog = SkillsFor(player);
         List<MonsterKitSkill> kit = [];
@@ -369,7 +391,13 @@ public static class BossKits
             bool keepsDefault = kit.Count == 0 && defaultAttack is not null && !(unique && built.Summon is not null);
             var attack = (keepsDefault
                 ? defaultAttack! with { SkillId = id } : built) with { Effect = effect };
-            if (unique && MonsterSkills.UseOf(catalog, effect, level) is { } use)
+            var resolvedUse = unique ? MonsterSkills.UseOf(catalog, effect, level) : null;
+            if (resolvedUse is null && unique && keepUnshaped && catalog.HasType(effect, "Mark"))
+            {
+                var markStats = GolemData.Skill(catalog, effect, level).Stats;
+                resolvedUse = new MonsterSkillUse(MonsterSkillShape.Curse, 0, 10.0, markStats);
+            }
+            if (resolvedUse is { } use)
             {
                 // A travel reaches as far as it carries the monster; a buff on itself is used from where it sees the
                 // player; a spell on the player or a corpse (a curse, Volatile Dead) from as far as its action reaches.
@@ -406,7 +434,9 @@ public static class BossKits
                 // A totem's skill is its body's to use: the summon is kept only when that body has something to do.
                 if (attack.Summon is { Effect: >= 0 } totem)
                 {
-                    if (BodyAttack(player, Monsters.Find(totem.Variety.ToString()), level, totem.Effect, 0x4000) is null && !kept) continue;
+                    if (BodyAttack(player, Monsters.Find(totem.Variety.ToString()), level, totem.Effect, 0x4000) is null
+                        && !kept && !(keepUnshaped && (!attack.Damage.IsZero || catalog.HasType(effect, "SummonsTotem"))))
+                        continue;
                 }
                 else if (attack.Summon is null)
                 {
@@ -417,12 +447,23 @@ public static class BossKits
                         cooldown = Math.Max(cooldown, hazard.Cooldown);
                     }
                     else if (Shaped(player, variety, level, effect, attack) is { } shaped) attack = shaped;
+                    else if (keepUnshaped && Acts(attack) && KeepsCompanionUnshaped(catalog, effect))
+                    {
+                        if ((catalog.HasType(effect, "Area") || catalog.HasType(effect, "AreaSpell")
+                                || catalog.HasType(effect, "Rain") || catalog.HasType(effect, "Slam"))
+                            && attack.AreaRadius <= 0)
+                            attack = attack with { AreaRadius = AreaRadius(catalog, effect, level) ?? 16, AreaAtSelf = catalog.HasType(effect, "Nova") };
+                        if (catalog.IsRangedAttack(effect) || catalog.HasType(effect, "Projectile") || catalog.HasType(effect, "WandAttack"))
+                            attack = attack with { Ranged = true, Range = Math.Max(attack.Range, 45) };
+                    }
                     // A monster's own skill the shaping has no form for stays the action it was: the client plays its
                     // clip and what that draws (Merveil, the Twisted's geysers, screech and cascade), and it hits as a
                     // plain hit.
                     else if (!kept && !(Acts(attack) && KeepsUnshaped(catalog, variety, effect))) continue;
                 }
             }
+            if (keepUnshaped && attack.Ranged && attack.Range < 45)
+                attack = attack with { Range = 45 };
             if (!Acts(attack) && !kept) continue;
             var scaled = Scaled(attack);
             var (minRange, cdGroup) = KitSkillConstraints(catalog, effect, level, scaled.Range);
@@ -455,6 +496,17 @@ public static class BossKits
             };
         }
         return kit;
+    }
+
+    static bool KeepsCompanionUnshaped(SkillCatalog catalog, int effect)
+    {
+        string id = catalog.EffectId(effect) ?? "";
+        if (id.Length == 0 || id == "DoLiterallyNothing" || catalog.HasType(effect, "Triggered")
+            || id.StartsWith("GS", StringComparison.Ordinal)
+            || SkillCatalog.ActionTypeId(effect) == "CastGroundEffect"
+            || SetOffWords.Any(w => id.Contains(w, StringComparison.Ordinal)))
+            return false;
+        return true;
     }
 
     // Words of an id that mark a piece another skill sets off (an impact, an explosion, a death effect, a ground), not
@@ -525,7 +577,11 @@ public static class BossKits
             if (Shaped(player, variety, level, effect, attack, setOff: true, body) is not { } payload || !Acts(payload)) return null;
             return attack with { Trap = payload, Projectile = null, Release = null, ReleaseEffect = null, AreaRadius = 0, Ground = null };
         }
-        attack = attack with { Debuffs = SkillDebuffs(catalog, effect, kind, Get, names) };
+        attack = attack with
+        {
+            Debuffs = SkillDebuffs(catalog, effect, kind, Get, names),
+            AlwaysBleedsOnHit = attack.AlwaysBleedsOnHit || Get(Stat.GlobalBleedOnHit) != 0,
+        };
         if (body) attack = attack with { Summon = null };
         else if (attack.Summon is not null) return attack;
         else if (Get(Stat.IsTotem) != 0 || Get(Stat.BaseSkillIsTotemified) != 0
