@@ -7,7 +7,7 @@ namespace GameServer.Modules.Settlers.Town;
 
 /// <summary>
 /// Karui Shores intro, Act 11 Settlers quests (<c>Quest</c> 196 <c>settlers_tutorial</c> and 197 <c>settlers_mining</c>),
-/// Johan &amp; Faustus Hideout invitations, and <c>0x001f</c> (<c>0x9b</c>) ruleset attachment + village sync
+/// Johan &amp; Faustus Hideout invitations, and the <c>0x1d</c> header's <c>VillageRules</c> (<c>0x9b</c>) + village sync
 /// across Kingsmarch, Karui Shores, and Hideouts.
 /// </summary>
 public static class KaruiShoresIntro
@@ -99,20 +99,19 @@ public static class KaruiShoresIntro
     static readonly string[] KingsmarchAreaFlags = [QfIsKingsmarchArea, QfIsMapOwner];
     static readonly string[] NoAreaFlags = [];
 
-    sealed class TickAccumulator { public double Seconds; }
+    sealed class TickAccumulator
+    {
+        public double Seconds;
+        public double Elapsed;
+        public double NextHubCalloutAt;
+        public bool FaustusNearbyPlayed;
+    }
     static readonly ConditionalWeakTable<Player, TickAccumulator> TickAccumulators = new();
 
     public static bool NeedsVillageRuleset(Player player) =>
         player.Layout.Id.Equals(KingsmarchAreaId, StringComparison.OrdinalIgnoreCase)
         || player.Layout.Id.Equals(KaruiShoresAreaId, StringComparison.OrdinalIgnoreCase)
         || HideoutCatalog.ByArea(player.Layout.Hash) is not null;
-
-    /// <summary>S→C <c>0x001f</c> attaching <c>VillageRules</c> (<c>0x9b</c>) before <c>0x0021</c> activates the area.</summary>
-    public static IEnumerable<(string Log, byte[] Message)> BeforeEnterMessages(Player player)
-    {
-        if (!NeedsVillageRuleset(player)) yield break;
-        yield return ("0x001f attach VillageRules (0x9b)", InstanceVillage.AttachRuleset());
-    }
 
     /// <summary>Area-local quest flags granted in Kingsmarch (<c>IsKingsmarchArea</c> + <c>IsMapOwner</c>).</summary>
     public static IReadOnlyList<string> AreaQuestFlags(Player player) =>
@@ -127,11 +126,13 @@ public static class KaruiShoresIntro
     {
         if (!NeedsVillageRuleset(player)) return;
         VillageTownService.TrackPlayer(player);
+        VillageGoldLedger.ReconcilePendingIfNeeded(player);
 
         if (KingsmarchHubWorld.IsKingsmarch(player))
         {
             await EnsureKingsmarchUnlockedFlagsAsync(player);
             await KingsmarchHubWorld.OnPlayerEnteredAsync(player);
+            await KingsmarchHubWorld.SyncKingsmarchNpcsAsync(player);
             var state = VillageTownService.GetState(player);
             lock (state.Gate)
             {
@@ -263,8 +264,23 @@ public static class KaruiShoresIntro
         if (option.Category is "VillageManageTown" or "VillageRecruitment" or "VillageShipping" or "VillageDisenchanting")
         {
             await VillageTownService.TickPlayerAsync(player);
+            await Operations.OperationsSubsystem.TickOperationsAsync(player, 0.0);
             await VillageTownService.SyncStateAsync(player);
+            if (option.Row is 3610 or 3611 && KingsmarchHubWorld.IsKingsmarch(player))
+            {
+                await KingsmarchHubWorld.SyncWorldVisualsAsync(player, VillageTownService.GetState(player));
+                await KingsmarchHubWorld.SyncKingsmarchNpcsAsync(player);
+            }
             return false; // Let NpcScripts.EndTalkScript send 0x007b for the exact screen!
+        }
+
+        // Kingsmarch DirtyStateMachine() NPCTalk rows (no FinishNPCChat/OpenScreen, so they run on option pick).
+        if (option.Row is 3555 or 3564 or 3565 or 3592 or 3593 or 3601 or 3608
+            && KingsmarchHubWorld.IsKingsmarch(player))
+        {
+            await KingsmarchHubWorld.SyncWorldVisualsAsync(player, VillageTownService.GetState(player));
+            if (option.Row is 3555 or 3608)
+                await KingsmarchHubWorld.SyncKingsmarchNpcsAsync(player);
         }
 
         return false;
@@ -284,7 +300,8 @@ public static class KaruiShoresIntro
                 VillageTownService.SaveLocked(state);
             }
             if (AreaTransitionCatalog.HashOf(WaypointCatalog.Kingsmarch) is { } kingsmarch && player.Layout.Hash != kingsmarch)
-                await G.ChangeArea(player, new PendingTransfer(kingsmarch, 0, false, AtSpawn: true), $"{npc.Npc.Name}: GoToKingsmarch");
+                await G.ChangeArea(player, new PendingTransfer(kingsmarch, 0, false, AtSpawn: true)
+                    { TransitionType = InstanceTransfer.TransitionWaypoint }, $"{npc.Npc.Name}: GoToKingsmarch");
             return true;
         }
         return false;
@@ -299,7 +316,8 @@ public static class KaruiShoresIntro
             return;
         }
         if (AreaTransitionCatalog.HashOf(WaypointCatalog.Kingsmarch) is { } kingsmarch && player.Layout.Hash != kingsmarch)
-            await G.ChangeArea(player, new PendingTransfer(kingsmarch, 0, false, AtSpawn: true), why);
+            await G.ChangeArea(player, new PendingTransfer(kingsmarch, 0, false, AtSpawn: true)
+                { TransitionType = InstanceTransfer.TransitionWaypoint }, why);
     }
 
     public static Func<Player, double, Task>? TickFor(Player player)
@@ -311,8 +329,53 @@ public static class KaruiShoresIntro
             acc.Seconds += dt;
             if (acc.Seconds < 1.0) return;
             acc.Seconds = 0.0;
+            acc.Elapsed += 1.0;
             await VillageTownService.TickPlayerAsync(p);
+            if (KingsmarchHubWorld.IsKingsmarch(p) && acc.Elapsed >= acc.NextHubCalloutAt)
+                await TryTriggerHubNpcCalloutAsync(p, acc);
         };
+    }
+
+    static async Task TryTriggerHubNpcCalloutAsync(Player player, TickAccumulator acc)
+    {
+        var pos = player.Walk.Position(G.AreaTime(player));
+        uint faustusId = 0, recruiterId = 0;
+        lock (player.Npcs)
+        {
+            foreach (var (id, npc) in player.Npcs)
+            {
+                if (npc.Npc.Id == NpcFaustusKingsmarch)
+                {
+                    int dx = npc.X - pos.X, dy = npc.Y - pos.Y;
+                    if (dx * dx + dy * dy <= 40 * 40) faustusId = id;
+                }
+                else if (npc.Npc.Id == NpcPrefix + "VillageRecruiter")
+                {
+                    int dx = npc.X - pos.X, dy = npc.Y - pos.Y;
+                    if (dx * dx + dy * dy <= 40 * 40) recruiterId = id;
+                }
+            }
+        }
+        if (faustusId != 0)
+        {
+            string fn = acc.FaustusNearbyPlayed ? "PlayWildAudio" : "TriggerNearbyAudio";
+            acc.FaustusNearbyPlayed = true;
+            acc.NextHubCalloutAt = acc.Elapsed + 45.0;
+            var previousView = Program.ViewOf.Value;
+            Program.ViewOf.Value = player;
+            try { await G.SendWorldRecord(player, faustusId, InstanceEntities.CallFunction(faustusId, fn), $"0x0285 VillageFaustus {fn}"); }
+            catch { }
+            finally { Program.ViewOf.Value = previousView; }
+        }
+        else if (recruiterId != 0)
+        {
+            acc.NextHubCalloutAt = acc.Elapsed + 45.0;
+            var previousView = Program.ViewOf.Value;
+            Program.ViewOf.Value = player;
+            try { await G.SendWorldRecord(player, recruiterId, InstanceEntities.CallFunction(recruiterId, "PlayWildAudio"), "0x0285 VillageRecruiter PlayWildAudio"); }
+            catch { }
+            finally { Program.ViewOf.Value = previousView; }
+        }
     }
 
     public static Task OnPlayerLeavingAsync(Player player, string why)
@@ -418,7 +481,17 @@ public static class TownSubsystem
 
         VillageTownService.OnStateSynced += KingsmarchHubWorld.SyncWorldVisualsAsync;
 
-        GameEvents.BeforeEnterMessages.Add(id, KaruiShoresIntro.BeforeEnterMessages);
+        // VillageRules (row 155, 0x9b) now rides the 0x1d area header instead of a
+        // separate 0x001f attach: the same NeedsVillageRuleset predicate is evaluated
+        // when the header is built (GameEvents.AreaRulesets), and it depends only on
+        // the entering player's layout, so it is already decided at that point.
+        // Retail carries row 155 in the header in every entry window and never
+        // sends 0x001f there; the 0x02c9 VillageRules records are untouched.
+        GameEvents.AreaRuleset.Add(id, player =>
+        {
+            if (!KaruiShoresIntro.NeedsVillageRuleset(player)) return null;
+            return (InstanceVillage.RulesetRow, null);
+        });
         GameEvents.AreaQuestFlags.Add(id, KaruiShoresIntro.AreaQuestFlags);
         GameEvents.NpcUsesLeagueFlags.Add(id, KaruiShoresIntro.UsesNpcLeagueFlags);
         GameEvents.AreaGenerated.Add(id, KingsmarchHubWorld.OnAreaGeneratedAsync);

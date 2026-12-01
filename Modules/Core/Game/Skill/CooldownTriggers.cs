@@ -405,7 +405,7 @@ public static partial class Game
             release = () =>
             {
                 if (landing != aim) player.Walk.Teleport(landing.X, landing.Y, now);
-                RecordAcceptedGemUse(player, gem.Effect, landing);
+                RecordAcceptedGemUse(player, gem.Effect, landing, manualSkill: skillId);
                 if (SkillsFor(player).IsTravel(gem.Effect))
                 {
                     QueueFlaskTrigger(player, FlaskEnchantments.Trigger.Travel);
@@ -466,7 +466,8 @@ public static partial class Game
         {
             var stats = CharacterPlayerStats(player);
             double recovery = Math.Max(0.01, 1 + ((long)stats.GetValueOrDefault(Stat.BaseCooldownSpeedPlusPct)
-                + gem.Stats.GetValueOrDefault(Stat.BaseCooldownSpeedPlusPct)) / 100.0);
+                + gem.Stats.GetValueOrDefault(Stat.BaseCooldownSpeedPlusPct)
+                + WardCooldownRecoveryPct(player, stats, gem.Stats)) / 100.0);
             state.NextTriggerAt[id] = now + (supportCooldownMs / 1000.0) / recovery;
         }
         ticket.CommitNativeUse(player, skillId);

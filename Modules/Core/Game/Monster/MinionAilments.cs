@@ -56,6 +56,14 @@ public static partial class Game
         bool controlledBlaze, int recentIgnites)
     {
         if (!MinionHitProfiles.TryGetValue(ability, out var profile)) return;
+        ApplyMinionAilmentsLocked(player, minion, ability.Effect, own, id, target, critical, now, profile, factor,
+            controlledBlaze, recentIgnites);
+    }
+
+    static void ApplyMinionAilmentsLocked(Player player, GolemState.Golem minion, int effect,
+        IReadOnlyDictionary<uint, int> own, uint id, SpawnedMonster target, bool critical, double now,
+        MinionHitProfile profile, double factor = 1, bool controlledBlaze = false, int recentIgnites = 0)
+    {
         if (factor != 1)
         {
             MonsterIgnites.Settings Scale(MonsterIgnites.Settings s) => s with
@@ -84,7 +92,7 @@ public static partial class Game
             if (controlledBlaze)
             {
                 var skills = minion.RecentSkillIgnites ??= [];
-                if (!skills.TryGetValue(ability.Effect, out var ignites)) skills.Add(ability.Effect, ignites = new());
+                if (!skills.TryGetValue(effect, out var ignites)) skills.Add(effect, ignites = new());
                 ignites.Enqueue(now);
             }
             player.Area.ActiveIgniteMonsters.Add(id);
@@ -94,7 +102,10 @@ public static partial class Game
         }
         if (BleedOnHitLocked(player, id, target, profile.Bleed with { Loot = loot }, critical, now, reflect: false, playerOwned: false)
             is { } bleeding) packets.AddRange(bleeding);
-        if (profile.Poison.Seconds > 0 && profile.PoisonChance > 0 && RandomRolls.Chance(profile.PoisonChance, 100, AreaRng(player))
+        int poisonChance = profile.PoisonChance;
+        if (target.HasCurses && target.Curses.HasActive(now))
+            poisonChance = ActorScale.Saturate((long)poisonChance + minion.Monster.Effects[Stat.ChanceToPoisonPctVsCursedEnemies]);
+        if (profile.Poison.Seconds > 0 && poisonChance > 0 && RandomRolls.Chance(poisonChance, 100, AreaRng(player))
             && target.Effects[Stat.CannotBePoisoned] == 0 && !RandomRolls.Chance(target.Effects[Stat.AvoidPoisonPct], 100, AreaRng(player)))
         {
             var p = profile.Poison;

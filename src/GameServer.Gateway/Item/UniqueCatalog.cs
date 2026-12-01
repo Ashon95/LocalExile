@@ -13,6 +13,7 @@ public sealed partial class UniqueCatalog
 {
     readonly ItemCatalog items;
     readonly string folder;
+    readonly ItemRolls implicitRolls;
     readonly Lock _snapshotLock = new();
 
     sealed record RegisteredOverlay(long Id, string Owner, Definition Definition, double? DropWeight, double? RuthlessDropWeight);
@@ -33,10 +34,11 @@ public sealed partial class UniqueCatalog
     long _localRevision;
     UniqueSnapshot? _snapshot;
 
-    public UniqueCatalog(ItemCatalog items, string folder = "data")
+    public UniqueCatalog(ItemCatalog items, string folder = "data", ItemRolls? implicitRolls = null)
     {
         this.items = items;
         this.folder = folder;
+        this.implicitRolls = implicitRolls ?? new ItemRolls(items, folder);
         (_names, _uniqueWords) = LoadNames(folder);
     }
 
@@ -125,6 +127,8 @@ public sealed partial class UniqueCatalog
         [System.Text.Json.Serialization.JsonIgnore]
         public string? CreationVariant { get; init; }
         public Variant[]? Variants { get; init; }
+        /// <summary>New copies roll a legal corruption implicit at their own item level.</summary>
+        public bool RollCorruptedImplicit { get; init; }
         /// <summary>Optional flavour text metadata for runtime overlay uniques.</summary>
         public string? FlavourText { get; init; }
         /// <summary>Optional custom wire name (<see cref="Item.CustomName"/>) applied when creating this unique.</summary>
@@ -383,6 +387,13 @@ public sealed partial class UniqueCatalog
             mods.RemoveAll(m => m.Section == ModSection.Implicit);
             mods.AddRange(Rolled(definition, implicits, ModSection.Implicit, random));
         }
+        if (definition.RollCorruptedImplicit)
+        {
+            if (implicitRolls.RollCorruptedImplicit(type, item.ItemLevel, random) is not { } corruption) return null;
+            mods.RemoveAll(mod => mod.Section == ModSection.Implicit);
+            mods.Add(corruption);
+            item = item with { Corrupted = true };
+        }
         if (definition.Name == "Grand Spectrum" && GrandSpectrum.Roll(type.Name, random) is { } spectrumVariant)
             definition = definition with { Mods = [spectrumVariant] };
         string[] explicitMods = definition.Mods;
@@ -392,8 +403,14 @@ public sealed partial class UniqueCatalog
         if (!RollEncounterModifiers(definition, random, mods)) return null;
         if (ForbiddenJewels.Is(definition.Name)) ForbiddenJewels.Apply(mods, items.Mods, definition.CreationVariant, random);
         item = item with { Mods = mods };
-        if (definition.Name.Equals("Tabula Rasa", StringComparison.OrdinalIgnoreCase)
-            && definition.BaseTypeId == "Metadata/Items/Armours/BodyArmours/BodyInt1")
+        return WithUniqueSockets(item, type, items, random);
+    }
+
+    public static Item WithUniqueSockets(Item item, ItemCatalog.BaseType type, ItemCatalog items, Random random,
+        bool fixedOnly = false)
+    {
+        if (item.Rarity == ItemRarity.Unique && type.Id == "Metadata/Items/Armours/BodyArmours/BodyInt1"
+            && !item.Mods.Any(m => m.Section == ModSection.Explicit))
             return item with
             {
                 Sockets = Enumerable.Range(0, 6).Select(_ => new ItemSocket(SocketColour.White)).ToArray(),
@@ -452,6 +469,7 @@ public sealed partial class UniqueCatalog
         }
         if (local.Keys.Any(id => id is Stat.LocalHasXSockets or Stat.LocalAllSocketsAreWhite
             or Stat.LocalHasXAbyssSockets or Stat.LocalCannotHaveNonAbyssalSockets)) return item;
+        if (fixedOnly) return item;
         var (sockets, links) = items.DefaultSockets(type, item.ItemLevel, item.Quality, random, noWhite);
         return item with { Sockets = sockets, Links = links };
     }

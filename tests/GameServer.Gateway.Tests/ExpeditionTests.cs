@@ -125,7 +125,20 @@ public sealed class ExpeditionTests
             Assert.False(GameEvents.HasAreaQuestFlag(second.Player, "IsMapOwner"));
             Assert.False(GameEvents.HasAreaQuestFlag(first.Player, "SomeOtherFlag"));
         }
-        Assert.Single(encounter.RulesetMessages(second.Player));
+        Assert.Equal(ExpeditionTables.RulesetRow, encounter.HeaderRuleset(second.Player)?.Row);
+
+        // The entry list goes out before the area entry (0x21), as the official sends the first four row-116 records to the
+        // entering player; the 0x0020 monster types and the faction leader go out after, in OnPlayerEntered.
+        foreach (var (log, m) in encounter.EntryRecords(first.Player)) await Program.Send(first.Player, m, log);
+        foreach (var (log, m) in encounter.EntryRecords(second.Player)) await Program.Send(second.Player, m, log);
+        Assert.NotEmpty(encounter.EntryRecords(first.Player));
+        // The clock waits for the detonator's id: a reveal before it would create object 0.
+        var (site, _) = ExpeditionEncounter.RoomDetonator(layout)!.Value;
+        first.Player.Walk.Teleport(site.X, site.Y, 0);
+        Program.InGame[first.Player] = 0;
+        try { await encounter.TickFor(first.Player)!(first.Player, 0.1); }
+        finally { Program.InGame.TryRemove(first.Player, out _); }
+        Assert.False(first.Player.Area.Objects.Has(0));
 
         await encounter.OnAreaGenerated(_ => { }, first.Player);
         await encounter.OnPlayerEntered(_ => { }, first.Player);
@@ -598,5 +611,65 @@ public sealed class ExpeditionTests
             Game.CombatLifetime = previousLifetime;
             if (previousLogic is not null) Program.SetGameLogic(previousLogic);
         }
+    }
+
+    [Fact]
+    public async Task Expedition_chest_open_component_update_and_reward_rolls_produce_artifacts_and_rerolls()
+    {
+        ExpeditionModule.LoadData();
+        const byte level = 73;
+        string chestPath = ExpeditionTables.ChestPath("Faction2", ExpeditionTables.ChestTier.Low);
+        int chestIndex = ExpeditionTables.ObjectType(chestPath).Components.ToList().IndexOf("Chest");
+        Assert.True(chestIndex >= 0);
+
+        byte[]? packet = ExpeditionWire.ComponentUpdate(0x910, chestPath, "Chest", 0x01, level, 0x00);
+        Assert.NotNull(packet);
+        Assert.Equal(InstanceEntities.ComponentUpdate(0x910, (byte)chestIndex, [0x01, level, 0x00]), packet);
+
+        using var fixture = new TriggeredSummonTests.Fixture();
+        var player = fixture.Player;
+        var items = ExpeditionEncounter.RollChestRewards(player, "Faction2", ExpeditionTables.ChestTier.High,
+            [(Stat.ExpeditionChestCurrencyDropQuantityPlusPct, 300)], 80, new Random(7), out var artifacts);
+        Assert.NotEmpty(artifacts);
+        Assert.All(artifacts.Values, count => Assert.True(count > 0));
+        uint expectedReroll = ExpeditionTables.RewardsFor(Program.Items).Rerolls[1]!.Hash;
+        Assert.Contains(items, i => i.TypeHash == expectedReroll && i.StackSize > 0);
+
+        // Verify native artifact credit emits S→C 0x028a (balance array) + S→C 0x028b (auto-loot popup), with zero 0x0017 chat spam.
+        var packets = new List<byte[]>();
+        var previousOutgoing = Program.Outgoing;
+        Program.Outgoing = (owner, bytes) => { if (ReferenceEquals(owner, player)) lock (packets) packets.Add(bytes); };
+        try
+        {
+            await ExpeditionLocker.AwardArtifactsAsync(player, artifacts, (321, 654));
+
+            var balancesPkt = Assert.Single(packets, b => b.Length == 34 && b[0] == 0x02 && b[1] == 0x8a);
+            foreach (var (hash, count) in artifacts)
+            {
+                var meta = ExpeditionLocker.CurrencyOf(hash);
+                Assert.NotNull(meta);
+                Assert.Equal((ushort)ExpeditionArtifacts.Balance(player, hash),
+                    BinaryPrimitives.ReadUInt16LittleEndian(balancesPkt.AsSpan(2 + meta.Value.BalanceSlot * 2)));
+                Assert.True(ExpeditionArtifacts.Balance(player, hash) >= count);
+            }
+
+            var popupPkt = Assert.Single(packets, b => b.Length >= 12 && b[0] == 0x02 && b[1] == 0x8b);
+            ushort entryCount = BinaryPrimitives.ReadUInt16BigEndian(popupPkt.AsSpan(2));
+            Assert.Equal(artifacts.Count, entryCount);
+            Assert.Equal(12 + entryCount * 4, popupPkt.Length);
+            Assert.Equal(321, BinaryPrimitives.ReadInt32BigEndian(popupPkt.AsSpan(4 + entryCount * 4)));
+            Assert.Equal(654, BinaryPrimitives.ReadInt32BigEndian(popupPkt.AsSpan(8 + entryCount * 4)));
+            for (int i = 0; i < entryCount; i++)
+            {
+                byte row = popupPkt[4 + i * 4];
+                ushort qty = BinaryPrimitives.ReadUInt16LittleEndian(popupPkt.AsSpan(6 + i * 4));
+                var matched = ExpeditionLocker.CurrenciesByHash.Values.FirstOrDefault(m => m.CurrencyRow == row);
+                Assert.True(matched.TypeHash != 0);
+                Assert.Equal((ushort)artifacts[matched.TypeHash], qty);
+            }
+
+            Assert.DoesNotContain(packets, b => b.Length >= 2 && b[0] == 0x00 && b[1] == 0x17);
+        }
+        finally { Program.Outgoing = previousOutgoing; }
     }
 }

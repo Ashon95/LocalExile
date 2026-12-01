@@ -22,13 +22,57 @@ public static partial class Game
     }
     static readonly ConditionalWeakTable<Player, AreaAi> AreaAis = new();
 
+    sealed class MonsterAreaStatBuffSync
+    {
+        public bool RebuildPending;
+    }
+    static readonly ConditionalWeakTable<SpawnedMonster, MonsterAreaStatBuffSync> AreaStatBuffSyncs = new();
+    const string AreaStatBuffsKey = "area_stat_buffs";
+
     public static void StartMonsterAi(GameArea area, Player player, object source)
     {
         var frames = player.Frames;
+        var monsters = player.Area.Monsters;
+        area.Events.On<StatBuffsChanged>(e => SyncMonsterAreaStatBuffs(area, monsters, frames, e.Entity), source);
         area.Systems.Add("monster ai", AreaPhase.Ai, a =>
         {
             foreach (var peer in frames.Players()) AreaMonsterAi(a, peer);
         }, source: source);
+    }
+
+    /// <summary>Projects <see cref="AreaStatBuffs"/> changes onto a monster's temporary stat layer.
+    /// Monsters without active <see cref="AreaStatBuffs"/> never receive <see cref="StatBuffsChanged"/> (zero-alloc hot path).</summary>
+    public static void SyncMonsterAreaStatBuffs(GameArea area, MonsterTable monsters, AreaFrames? frames, EntityId entity)
+    {
+        if (!monsters.TryGetValue(entity.Value, out var monster)) return;
+        var combined = area.CombinedStatBuffs(entity);
+        int beforeMovementPct = monster.Effects.MovementPct;
+        if (combined is { Count: > 0 })
+            monster.SetTemporaryStats(AreaStatBuffsKey, combined);
+        else if (!monster.RemoveTemporaryStats(AreaStatBuffsKey))
+            return;
+        var sync = AreaStatBuffSyncs.GetValue(monster, static _ => new());
+        if (!sync.RebuildPending)
+        {
+            sync.RebuildPending = true;
+            monster.AfterStatsRebuild((_, after) =>
+            {
+                sync.RebuildPending = false;
+                if (beforeMovementPct != after.MovementPct && !monster.Dead && monster.Life > 0)
+                {
+                    double now = area.Time;
+                    int speed = (int)Math.Round(100 * (MonsterActionFactor(monster, now, freeze: false) - 1));
+                    SyncMonsterWalkLocked(area, entity.Value, monster, now, speed,
+                        ToxicWalkFactor(monster), BearTrapWalkFactor(monster, now), EnsnaredWalkFactor(monster, now),
+                        MonsterGroundHinder(area, monster, now), StepMonsterGraspingVinesLocked(area, entity.Value, monster, now),
+                        MonsterOnLowLife(monster) && after[Stat.MovementVelocityPlusPctWhenOnLowLife] != 0,
+                        after.MovementPct != monster.Mods.Effects.MovementPct);
+                }
+                if (frames?.View is { } swingView && monster.Attack is not null)
+                    SendAttackerSlows(swingView, entity.Value);
+            });
+        }
+        monster.PresentationChanged?.Invoke();
     }
 
 

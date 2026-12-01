@@ -131,12 +131,12 @@ public static partial class Game
             key => !reap && key == Stat.SkillEffectDurationPlusPct
                 ? ActorScale.Saturate((long)Caster(key) + Get(Stat.ExsanguinateDurationPlusPct)) : Caster(key), Own, durationKinds);
         if (baseDps <= 0 || duration <= 0 || DamageStats.Prohibited(DamageType.Physical, Get)) return null;
-        double increased = (double)Get(Stat.DamagePlusPct) + Get(Stat.PhysicalDamagePlusPct)
+        double increased = DamageStats.GlobalDamageIncrease(Get) + Get(Stat.PhysicalDamagePlusPct)
             + Get(Stat.DamageOverTimePlusPct) + Get(Stat.DamageOverTimePlusPctWithSpells) + Get(Stat.PhysicalDamageOverTimePlusPct);
         bool spellDamage = Own(Stat.SpellDamageModifiersApplyToSkillDot) != 0;
         if (spellDamage)
         {
-            increased += Get(Stat.SpellDamagePlusPct);
+            increased += DamageStats.SpellIncrease(Get);
             more *= Factor(Get(Stat.SpellDamageAuraSpellDamagePlusPctFinal))
                 * Factor(Get(Stat.RighteousFireSpellDamagePlusPctFinal))
                 * Factor(Get(Stat.SpellDamagePlusPctFinalFromArcaneSurge));
@@ -172,14 +172,18 @@ public static partial class Game
         more *= ChargeDamageMore(caster, spell: spellDamage) * GhorrDotMore(player, skill)
             * Factor(Own(Stat.SupportCastOnCritSpellDamagePlusPctFinal))
             * Factor(Own(Stat.CastOnDamageTakenDamagePlusPctFinal))
+            * Factor(Own(Stat.CastOnWardBreakDamagePlusPctFinal))
+            * Factor(player.PlayerLife == 0 ? Own(Stat.CastOnDeathDamagePlusPctFinalWhileDead) : 0)
             * Factor(Own(Stat.SupportCastWhileChannellingTriggeredSkillDamagePlusPctFinal))
+            * Factor(Own(Stat.UniqueRingSupportEffectDamagePlusPctFinal))
             * Factor(Own(Stat.SupportBrutalityPhysicalDamagePlusPctFinal))
             * Factor(Get(Stat.HeraldOfPurityPhysicalDamagePlusPctFinal))
             * Factor(Get(Stat.DeliriumAuraDamageOverTimePlusPctFinal));
         if (player.Lifetap.Until > now) more *= Factor(Own(Lifetap.DamageStat));
         double multiplier = 1 + ((double)Get(Stat.DotMultiplierPlus) + Get(Stat.PhysicalDotMultiplierPlus)
             + Get(Stat.DamageOverTimeMultiplierPlusWithSpells)) / 100d;
-        double dps = baseDps * Factor(increased) * more * Math.Max(0, multiplier);
+        double dps = baseDps * Factor(increased) * more * Math.Max(0, multiplier)
+            * DamageStats.SkillDotMore(DamageType.Physical, Get);
         var damage = new SkillDamageContext(SkillHitKind.Spell, caster).OverTime(new(DamageType.Physical, dps, duration));
         return damage.DamagePerSecond > 0 ? new(player, skill, damage.DamagePerSecond, duration, reap, reap && !totem && mine is null) : null;
 

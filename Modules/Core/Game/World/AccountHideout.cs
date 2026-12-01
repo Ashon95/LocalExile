@@ -201,6 +201,30 @@ public static partial class Game
         return area;
     }
 
+    /// <summary>Backfills a legacy character's default hideout when <c>SelectedHideout</c> was never saved, migrating
+    /// any character-scoped <c>HideoutPlacements</c> and <c>MonsterStatues</c> into the shared account profile so
+    /// existing furniture and statue layouts are preserved.</summary>
+    static string? BackfillLegacyAccountHideout(Player player, CharacterSaves.Save save, string defaultArea) => Saves.Atomically(() =>
+    {
+        if (HideoutCatalog.ByAreaId(defaultArea) is null) return null;
+        if (player.Character.Account is not null && (save.HideoutPlacements is { Count: > 0 } || save.MonsterStatues is { Count: > 0 }))
+        {
+            ChangeSharedHideout(player, p =>
+            {
+                var placements = p.Placements.Count == 0 && save.HideoutPlacements is { Count: > 0 }
+                    ? new Dictionary<string, Dictionary<string, HideoutPlacement>>(save.HideoutPlacements)
+                    : p.Placements;
+                var statues = p.Statues.Count == 0 && save.MonsterStatues is { Count: > 0 }
+                    ? new Dictionary<string, List<CharacterSaves.SavedMonsterStatue>>(save.MonsterStatues)
+                    : p.Statues;
+                return ReferenceEquals(placements, p.Placements) && ReferenceEquals(statues, p.Statues)
+                    ? p
+                    : p with { Placements = placements, Statues = statues };
+            });
+        }
+        return CreateAccountHideout(player, defaultArea);
+    });
+
     static void SynchronizeHomeSelection(string account, string area)
     {
         var store = new SqliteAccountStore(Saves.Db);
@@ -286,10 +310,11 @@ public static partial class Game
         return added;
     }
 
-    public static void UpdateAccountHideoutDecoration(Player player, string area, string key, HideoutPlacement position,
+    public static bool UpdateAccountHideoutDecoration(Player player, string area, string key, HideoutPlacement position,
         byte variation, bool mirrored)
     {
-        if (player.Character.Account is null) return;
+        if (player.Character.Account is null) return false;
+        bool updated = false;
         ChangeSharedHideout(player, p =>
         {
             if (p.Decorations is null || !p.Decorations.TryGetValue(area, out var old)) return p;
@@ -299,8 +324,10 @@ public static partial class Game
             var list = new List<SavedHideoutDecoration>(old);
             list[idx] = list[idx] with { X = position.X, Y = position.Y, Rotation = position.Rotation, Variation = variation, Mirrored = mirrored };
             areas[area] = list;
+            updated = true;
             return p with { Decorations = areas };
         });
+        return updated;
     }
 
     public static bool RemoveAccountHideoutDecoration(Player player, string area, string key)

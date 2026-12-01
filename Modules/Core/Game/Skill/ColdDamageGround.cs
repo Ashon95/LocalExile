@@ -20,9 +20,10 @@ public static partial class Game
         Stat.SupportAreaConcentrateAreaDamagePlusPctFinal, Stat.SupportControlledDestructionSpellDamagePlusPctFinal,
         Stat.SupportEfficacySpellDamagePlusPctFinal, Stat.SupportEfficacyDamageOverTimePlusPctFinal,
         Stat.SupportRapidDecayDamageOverTimePlusPctFinal, Stat.SupportHypothermiaColdDamageOverTimePlusPctFinal,
-        Stat.SupportBonechillColdDamagePlusPctFinal,
+        Stat.SupportBonechillColdDamagePlusPctFinal, Stat.UniqueRingSupportEffectDamagePlusPctFinal,
         Stat.CrueltyDamageOverTimePlusPctFinal, Stat.SupportTrapAndMineDamagePlusPctFinal,
         Stat.SupportTrapDamagePlusPctFinal, Stat.SupportRemoteMine2DamagePlusPctFinal, Stat.SupportDivineCryDamagePlusPctFinal,
+        Stat.SupportCrabTotemDamagePlusPctFinal,
     ];
 
     static bool ChillingAreaIncreasesColdTaken(IReadOnlyDictionary<uint, int> stats) =>
@@ -42,15 +43,16 @@ public static partial class Game
     static double ColdGroundDps(Func<uint, int> get, Func<uint, int> own, bool spell, bool mine, bool trap)
     {
         if (DamageStats.Prohibited(DamageType.Cold, get)) return 0;
-        double increased = (double)get(Stat.DamagePlusPct) + get(Stat.ColdDamagePlusPct)
+        double increased = DamageStats.GlobalDamageIncrease(get) + get(Stat.ColdDamagePlusPct)
             + get(Stat.ElementalDamagePlusPct) + get(Stat.AreaDamagePlusPct)
             + get(Stat.DamageOverTimePlusPct) + get(Stat.ColdDamageOverTimePlusPct);
-        if (spell && own(Stat.SpellDamageModifiersApplyToSkillDot) != 0) increased += get(Stat.SpellDamagePlusPct);
+        if (spell && own(Stat.SpellDamageModifiersApplyToSkillDot) != 0) increased += DamageStats.SpellIncrease(get);
         if (mine || trap)
             increased += (double)get(mine ? Stat.MineDamagePlusPct : Stat.TrapDamagePlusPct) + get(Stat.TrapOrMineDamagePlusPct);
         double more = ColdGroundMore.Aggregate(1d, (value, stat) => value * Math.Max(0, 1 + own(stat) / 100d));
         double multiplier = Math.Max(0, 1 + ((double)get(Stat.DotMultiplierPlus) + get(Stat.ColdDotMultiplierPlus)) / 100d);
-        return Math.Max(0, own(Stat.BaseColdDamageToDealPerMinute) / 60d) * Math.Max(0, 1 + increased / 100) * more * multiplier;
+        return Math.Max(0, own(Stat.BaseColdDamageToDealPerMinute) / 60d) * Math.Max(0, 1 + increased / 100) * more * multiplier
+            * DamageStats.SkillDotMore(DamageType.Cold, get);
     }
 
     public sealed partial class ProjectileSession
@@ -136,6 +138,22 @@ public static partial class Game
                 dps = new SkillDamageContext(SkillHitKind.Spell, caster).OverTime(new(DamageType.Cold, dps, duration)).DamagePerSecond;
             int radius = SkillArea.Radius(Math.Max(1, Own(Stat.ActiveSkillBaseSecondaryAreaOfEffectRadius)), Get, spell: true);
             PlaceDamageGround(Vector(at), radius, duration, DamageType.Cold, dps * damageMore, Runtime.Now,
+                chillStats: area, loot: KillLootSupport.Read(own));
+        }
+
+        internal void PlaceKatabasisGround((int X, int Y) at, int effect, IReadOnlyDictionary<uint, int> own,
+            IReadOnlyDictionary<uint, int> caster)
+        {
+            var area = SkillAreaStats(Player, own, effect, caster);
+            int Own(uint key) => own.GetValueOrDefault(key);
+            int Get(uint key) => area.GetValueOrDefault(key);
+            double duration = SkillDurationModifiers.Seconds(Own(Stat.BaseSkillEffectDuration), caster.GetValueOrDefault, Own);
+            if (duration <= 0) return;
+            double dps = new SkillDamageContext(SkillHitKind.Attack, caster).OverTime(
+                new(DamageType.Cold, ColdGroundDps(Get, Own, spell: false, mine: false, trap: false), duration)).DamagePerSecond;
+            int baseRadius = Own(Stat.ActiveSkillBaseAreaOfEffectRadius) is > 0 and var br ? br : 16;
+            int radius = SkillArea.Radius(baseRadius, Get, spell: false);
+            PlaceDamageGround(Vector(at), radius, duration, DamageType.Cold, dps, Runtime.Now,
                 chillStats: area, loot: KillLootSupport.Read(own));
         }
 

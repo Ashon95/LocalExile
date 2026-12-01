@@ -61,6 +61,8 @@ public sealed class HarvestModule : IModule, IDisposable
         });
         GameEvents.FeatureFilled.Add(module.Manifest.Id, (_, row) => SacredGrove.FeatureRows.Contains(row));
         GameEvents.MapOpening.Add(module.Manifest.Id, SacredGrove.Opening);
+        // Retail lists row 105 in the area header (0x1d), which is built before PopulateArea.
+        GameEvents.AreaRuleset.Add(module.Manifest.Id, SacredGrove.HeaderRuleset);
         GameEvents.PlayerEntered.Add(module.Manifest.Id, async player =>
         {
             var previousView = Program.ViewOf.Value;
@@ -72,6 +74,7 @@ public sealed class HarvestModule : IModule, IDisposable
             }
             finally { Program.ViewOf.Value = previousView; }
         });
+        GameEvents.LocalGateUsed.Add(module.Manifest.Id, SacredGrove.OnLocalGateUsed);
         GameEvents.AreaTick.Add(module.Manifest.Id, GameEvents.Always(async (player, _) =>
         {
             await SacredGrove.Tick(player);
@@ -183,7 +186,11 @@ public sealed class HarvestModule : IModule, IDisposable
     {
         var modPlayer = PlayerOf(player);
         var world = WorldOf(modPlayer);
-        if (world.OpenWindowOwner != Window || StationOf(player) is null) return;
+        if (world.OpenWindowOwner != Window || StationOf(player) is null)
+        {
+            await modPlayer.Send(InstanceHarvest.CraftResult(0), "0x0276 Harvest item event (early refusal)");
+            return;
+        }
         // ItemsFor(player) is one catalog instance per game mode, so the cached recipes keep the mode they were made for.
         var catalog = ItemsFor(player);
         var rolls = RollsFor(player);

@@ -5,14 +5,18 @@ public static class ManaRecoveryRules
     public static int Cost(int supportedBase, Func<uint, int> player, bool? channelled = null, double more = 1) =>
         Cost(supportedBase, player, channelled, more, applyManaEfficiency: true);
 
-    public static int Cost(int supportedBase, Func<uint, int> player, bool? channelled, double more, bool applyManaEfficiency)
+    public static int Cost(int supportedBase, Func<uint, int> player, bool? channelled, double more, bool applyManaEfficiency) =>
+        Cost(supportedBase, player, channelled, more, applyManaEfficiency, 100);
+
+    internal static int Cost(int supportedBase, Func<uint, int> player, bool? channelled, double more, bool applyManaEfficiency,
+        int focusedPercent)
     {
-        decimal scaled = ScaledCost(supportedBase, player, more);
+        decimal scaled = ScaledCost(supportedBase, player, more, focusedPercent);
         // Resource conversion precedes resource-specific efficiency. Mana efficiency cannot reduce a Life cost,
         // while generic/skill Cost Efficiency reduces both Mana and Life costs.
         if (!ConvertsManaToLife(player))
         {
-            scaled = ApplyManaStaffReduction(scaled, player);
+            scaled = ApplyManaFinalMultipliers(scaled, player);
             long efficiency = (long)player(Stat.BaseSkillCostEfficiencyPlusPct)
                 + (applyManaEfficiency ? player(ItemChargeCosts.ManaEfficiency) : 0);
             if (efficiency != 0)
@@ -30,7 +34,7 @@ public static class ManaRecoveryRules
         return (int)Math.Clamp(scaled + FlatManaCost(player, channelled), 0m, int.MaxValue);
     }
 
-    static decimal ScaledCost(int supportedBase, Func<uint, int> player, double more)
+    static decimal ScaledCost(int supportedBase, Func<uint, int> player, double more, int focusedPercent)
     {
         // The published cost takes a floored reduction off the base, not a floored product: base 55 with 47% less and a
         // flat -14 publishes 16 (flooring the product gives 15), 50% less publishes 14 (13). Those samples carry no
@@ -48,22 +52,25 @@ public static class ManaRecoveryRules
         int inspiration = player(Stat.SupportInspirationManaCostPlusPctFinal);
         if (inspiration != 0)
             scaled = decimal.Round(scaled * Math.Max(0m, 1m + inspiration / 100m), 0, MidpointRounding.AwayFromZero);
-        return scaled;
+        return focusedPercent == 100 ? scaled : decimal.Floor(scaled * focusedPercent / 100m);
     }
 
-    static decimal ApplyManaStaffReduction(decimal scaled, Func<uint, int> player)
+    static decimal ApplyManaFinalMultipliers(decimal scaled, Func<uint, int> player)
     {
-        int reduction = player(Stat.SkillManaCostPlusPctFinalFromManaInfusedStaff);
-        return reduction == 0 ? scaled
-            : decimal.Round(scaled * Math.Max(0m, 100m + reduction) / 100m, 0, MidpointRounding.AwayFromZero);
+        int staff = player(Stat.SkillManaCostPlusPctFinalFromManaInfusedStaff);
+        int vertex = player(Stat.SupportVertexManaCostPlusPctFinal);
+        if (staff == 0 && vertex == 0) return scaled;
+        // The Vertex's item-granted support and the infused staff each multiply the Mana portion.
+        decimal multiplier = Math.Max(0m, 100m + staff) / 100m * (Math.Max(0m, 100m + vertex) / 100m);
+        return decimal.Round(scaled * multiplier, 0, MidpointRounding.AwayFromZero);
     }
 
     public static decimal ApplyCostEfficiency(decimal scaled, long efficiency)
     {
         if (efficiency == 0) return scaled;
         decimal denominator = 100m + efficiency;
-        return denominator <= 0 ? scaled == 0 ? 0 : int.MaxValue
-            : decimal.Round(scaled * 100m / denominator, 0, MidpointRounding.AwayFromZero);
+        return denominator <= 0 ? scaled <= 0 ? 0 : int.MaxValue
+            : decimal.Round(scaled * 100 / denominator, 0, MidpointRounding.AwayFromZero);
     }
 
     /// <summary>Percentage of Mana cost paid as Life instead: Life6 Mastery's
@@ -80,10 +87,14 @@ public static class ManaRecoveryRules
     /// partitioned conservatively (life + pre-efficiency mana == total), with Life-specific cost multipliers and
     /// generic/Life cost efficiency applied to the Life share, and generic/Mana cost efficiency applied to the Mana share.</summary>
     public static (int ManaCost, int PreEfficiencyManaCost, int LifeCost) SplitCostToLife(
-        int supportedBase, Func<uint, int> player, bool? channelled, double more, int splitPercent)
+        int supportedBase, Func<uint, int> player, bool? channelled, double more, int splitPercent) =>
+        SplitCostToLife(supportedBase, player, channelled, more, splitPercent, 100);
+
+    internal static (int ManaCost, int PreEfficiencyManaCost, int LifeCost) SplitCostToLife(
+        int supportedBase, Func<uint, int> player, bool? channelled, double more, int splitPercent, int focusedPercent)
     {
         int split = Math.Clamp(splitPercent, 0, 100);
-        decimal scaled = ScaledCost(supportedBase, player, more);
+        decimal scaled = ScaledCost(supportedBase, player, more, focusedPercent);
         long flat = FlatManaCost(player, channelled);
         int preEfficiencyTotal = (int)Math.Clamp(scaled + flat, 0m, int.MaxValue);
         if (preEfficiencyTotal <= 0) return (0, 0, 0);
@@ -94,7 +105,7 @@ public static class ManaRecoveryRules
         decimal scaledMana = scaled - scaledLife;
         long flatLife = (long)decimal.Round(flat * (decimal)split / 100m, 0, MidpointRounding.AwayFromZero);
         long flatMana = flat - flatLife;
-        decimal reducedMana = ApplyManaStaffReduction(scaledMana, player);
+        decimal reducedMana = ApplyManaFinalMultipliers(scaledMana, player);
         int preEfficiencyMana = rawMana == 0 ? 0 : (int)Math.Clamp(rawMana - (scaledMana - reducedMana), 0m, int.MaxValue);
 
         long skillEfficiency = player(Stat.BaseSkillCostEfficiencyPlusPct);
@@ -149,15 +160,12 @@ public static class ManaRecoveryRules
     public static bool ConvertsManaToLife(Func<uint, int> stat) => stat(Stat.KeystoneBloodMagic) != 0
         || stat(Lifetap.CostLifeStat) != 0 || stat(Lifetap.AlternateCostLifeStat) != 0;
 
-    public static int LifeCost(long nativeLife, Func<uint, int> stat)
-    {
-        decimal scaled = Math.Clamp(decimal.Floor(nativeLife * Math.Max(0m, 100m + stat(Stat.BaseCostPlusPct)
-            + stat(Stat.BaseLifeCostPlusPct) + stat(Stat.LifeCostPlusPct)) / 100m), 0m, int.MaxValue);
-        long efficiency = (long)stat(Stat.BaseSkillCostEfficiencyPlusPct) + stat(Stat.BaseLifeCostEfficiencyPlusPct);
-        if (efficiency != 0)
-            scaled = ApplyCostEfficiency(scaled, efficiency);
-        return (int)Math.Clamp(scaled, 0m, int.MaxValue);
-    }
+    public static int ResourceCost(decimal scaled, long efficiency) =>
+        (int)Math.Clamp(efficiency != 0 ? ApplyCostEfficiency(scaled, efficiency) : scaled, 0, int.MaxValue);
+
+    public static int LifeCost(long nativeLife, Func<uint, int> stat) =>
+        ResourceCost(decimal.Floor(nativeLife * Math.Max(0m, 100m + stat(Stat.BaseCostPlusPct)
+            + stat(Stat.BaseLifeCostPlusPct) + stat(Stat.LifeCostPlusPct)) / 100m), (long)stat(Stat.BaseSkillCostEfficiencyPlusPct) + stat(Stat.BaseLifeCostEfficiencyPlusPct));
 }
 
 /// <summary>Owned mana-spend progress and exact hit recoup. ReminderTextRecoup pins four game seconds, which "Recoup
@@ -197,11 +205,16 @@ public sealed class ManaRecoupState
     /// <param name="seconds">The window the hit's recoup is paid over: <see cref="RecoupSeconds"/>, or three with
     /// "Recoup Effects instead occur over 3 seconds" (<see cref="Game.ManaRecoupSeconds"/>). The total is the same;
     /// only the rate changes.</param>
-    public void Hit(double now, int damage, int percent, double seconds)
+    public void Hit(double now, int damage, int percent, double seconds) => Hit(now, damage, percent, seconds, 1);
+
+    public void Hit(double now, int damage, int percent, double seconds, double recoveryRate)
     {
         Integrate(now);
-        if (damage > 0 && percent > 0 && seconds > 0)
-            recoup.Add(new(now + seconds, damage * (decimal)percent / 100 / (decimal)seconds, damage * (decimal)percent / 100));
+        if (damage <= 0 || percent <= 0 || !(seconds > 0) || !double.IsFinite(seconds)
+            || !(recoveryRate > 0) || !double.IsFinite(recoveryRate)) return;
+        decimal total = damage * (decimal)percent / 100m * (decimal)recoveryRate;
+        if (total > 0)
+            recoup.Add(new(now + seconds, total / (decimal)seconds, total));
     }
     void Integrate(double now)
     {

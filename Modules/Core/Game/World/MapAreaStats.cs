@@ -10,7 +10,7 @@ using GameServer.Core.Protocol.Instance;
 /// + implicits (unscaled) + derived counts + the tier block + league blocks, e = global::AtlasStats.ModEffect. The rarity-gated
 /// pack counts and Meticulous Appraiser's quantity are resolved in the list, so its readers need no rules.
 /// Not composed: the account's constants (atlas completion bonus, voidstone, Maven, astrolabe, uber map unlocks), the
-/// activated atlas node and the server's own rolls (Beyond, the influence type, a corrupted map's random notables).
+/// activated atlas node and the server's own rolls (Beyond and the influence type).
 /// </summary>
 public static partial class Game
 {
@@ -31,9 +31,28 @@ public static partial class Game
     public static IReadOnlyCollection<string> MapLeagueBlockFamilies => MapLeagueBlocks.Keys;
     static Dictionary<byte, int> BossOptionMinTiers = new() { [1] = 1, [2] = 9, [3] = 9 };
     static Dictionary<byte, int> BossOptionUnlockFlags = new() { [1] = 225, [2] = 351, [3] = 352 };
+    static readonly uint[] SupportedAreaRules = [Stat.MapNoExiles, Stat.MapNoExperienceGain, Stat.MapPlayerLoseNoExperienceOnDeath];
+    static IReadOnlyDictionary<ushort, IReadOnlyDictionary<uint, int>> NativeAreaRules =
+        new Dictionary<ushort, IReadOnlyDictionary<uint, int>>();
+
+    public static int NativeAreaRule(ushort area, uint stat) =>
+        NativeAreaRules.TryGetValue(area, out var rules) ? rules.GetValueOrDefault(stat) : 0;
 
     internal static void LoadMapAreaStats()
     {
+        var areaRules = new Dictionary<ushort, IReadOnlyDictionary<uint, int>>();
+        foreach (var area in ClientTables.TableOrEmpty("WorldAreas"))
+        {
+            var rules = new Dictionary<uint, int>();
+            foreach (int row in area.Ints("ModsKeys"))
+                if (Items.Mods.Row(row) is { } mod)
+                    foreach (var stat in mod.Stats)
+                        if (stat.Min != 0 && SupportedAreaRules.Contains(stat.Id))
+                            rules[stat.Id] = rules.GetValueOrDefault(stat.Id) + stat.Min;
+            if (rules.Count > 0) areaRules[(ushort)area.Int("HASH16")] = rules;
+        }
+        NativeAreaRules = areaRules;
+
         var minTiers = new Dictionary<byte, int> { [1] = 1 };
         foreach (var row in ClientTables.TableOrEmpty("AtlasPrimordialBossInfluence"))
         {
@@ -127,12 +146,19 @@ public static partial class Game
     public static IReadOnlyDictionary<uint, int>? MapAreaStats(AreaStatsRequest request)
     {
         bool deepwater = request.League?.Contains("Deepwater", StringComparison.OrdinalIgnoreCase) == true;
-        if (request.Map is not { } map) return ComposeMapAreaStats(null, 0, new Dictionary<uint, int>(), new HashSet<string>(), -1, deepwater);
-        // Not an Atlas map: the mods' own stats, without the atlas, the tier block, its hidden life or the preset.
-        if (!map.Atlas) return ComposeMapAreaStats(map.Mods, 0, new Dictionary<uint, int>(), new HashSet<string>(), -1, deepwater);
-        var (atlas, families, preset) = LoadMapAtlas(request.League, map.Owner);
-        int spawnEnvoy = ResolveMapEnvoyStat(request.League, map);
-        return ComposeMapAreaStats(map.Mods, map.Area.Tier, atlas, families, preset, deepwater, map.BossOption, spawnEnvoy);
+        Dictionary<uint, int> stats;
+        if (request.Map is { Atlas: true } map)
+        {
+            var (atlas, families, preset) = LoadMapAtlas(request.League, map.Owner, map.Mods, request.Seed);
+            int spawnEnvoy = ResolveMapEnvoyStat(request.League, map);
+            stats = ComposeMapAreaStats(map.Mods, map.Area.Tier, atlas, families, preset, deepwater, map.BossOption, spawnEnvoy);
+        }
+        else
+            stats = ComposeMapAreaStats(request.Map?.Mods, 0, new Dictionary<uint, int>(), new HashSet<string>(), -1, deepwater);
+        if (NativeAreaRules.TryGetValue(request.Area, out var rules))
+            foreach (var (key, value) in rules)
+                stats[key] = Math.Max(value, stats.GetValueOrDefault(key));
+        return stats;
     }
 
     /// <summary>InstanceEvents.AreaDisplayStats: only the map's own modifiers (explicit mods scaled by Atlas modifier
@@ -140,11 +166,12 @@ public static partial class Game
     public static IReadOnlyDictionary<uint, int>? MapAreaDisplayStats(AreaStatsRequest request)
     {
         if (request.Map is not { } map) return new Dictionary<uint, int>();
-        var atlas = map.Atlas ? LoadMapAtlas(request.League, map.Owner).Atlas : new Dictionary<uint, int>();
+        var atlas = map.Atlas ? LoadMapAtlas(request.League, map.Owner, map.Mods, request.Seed).Atlas : new Dictionary<uint, int>();
         return ComposeMapDisplayStats(map.Mods, atlas);
     }
 
-    static (Dictionary<uint, int> Atlas, HashSet<string> Families, int Preset) LoadMapAtlas(string? league, string owner)
+    static (Dictionary<uint, int> Atlas, HashSet<string> Families, int Preset) LoadMapAtlas(string? league, string owner,
+        MapMods mods, uint instanceSeed)
     {
         // The atlas: the active preset's nodes (HardMode vectors in a HardMode league), composed by the tree's rules.
         IReadOnlyList<IReadOnlyList<ushort>> presets;
@@ -175,8 +202,26 @@ public static partial class Game
         var nodes = preset >= 0 && preset < presets.Count
             ? presets[preset].Distinct().Select(id => catalog.Find(id)).OfType<AtlasPassives.Node>().ToList()
             : [];
+        var atlas = global::AtlasStats.Compose(nodes);
+        const uint randomNotables = Stat.MapXAdditionalRandomUnallocatedNotables;
+        long count = (long)atlas.GetValueOrDefault(randomNotables) + ComposeMapDisplayStats(mods, atlas).GetValueOrDefault(randomNotables);
+        if (count > 0)
+        {
+            int allocatedNotableCount = nodes.Count(node => node.IsNotable);
+            var allocated = nodes.Select(node => node.GraphId).ToHashSet();
+            var candidates = catalog.Nodes.Where(node => node.IsNotable && !node.IsKeystone && !node.IsJustIcon && !node.IsWormhole
+                && !allocated.Contains(node.GraphId) && catalog.Links.ContainsKey(node.GraphId)).OrderBy(node => node.GraphId).ToArray();
+            var random = new Random(unchecked((int)(instanceSeed ^ 0x41544c53)));
+            for (int i = 0, take = (int)Math.Min(count, candidates.Length); i < take; i++)
+            {
+                int selected = random.Next(i, candidates.Length);
+                (candidates[i], candidates[selected]) = (candidates[selected], candidates[i]);
+                nodes.Add(candidates[i]);
+            }
+            atlas = global::AtlasStats.Compose(nodes, allocatedNotableCount);
+        }
         var families = nodes.Select(global::AtlasStats.Family).Where(f => f.Length > 0).ToHashSet(StringComparer.Ordinal);
-        return (global::AtlasStats.Compose(nodes), families, preset);
+        return (atlas, families, preset);
     }
 
     static void AddMapModStats(MapMods mods, int effect, Action<uint, int> add)

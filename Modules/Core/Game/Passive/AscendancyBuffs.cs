@@ -89,6 +89,7 @@ public static partial class Game
         public double NextFrigidWakeAt = double.NegativeInfinity;
         public double NextWitheringPresenceAt = double.NegativeInfinity;
         public bool ShownTailwind;
+        public bool VaalTailwindOnly;
         public bool ShownMasterOfMetal;
         public bool ShownReplenishingPresence;
         public bool LastRamakoActive;
@@ -131,7 +132,19 @@ public static partial class Game
     }
 
     static readonly RuleTable<Player, AscendancyBuffState> AscendancyBuffStates = new();
+    static readonly RuleTable<Player, System.Runtime.CompilerServices.StrongBox<bool>> StatTailwindStates = new();
     static readonly RuleTable<SpawnedMonster, FullLifeHitMark> FullLifeHitMarks = new();
+
+    static void SetStatTailwindActive(Player player, bool active)
+    {
+        if (StatTailwindStates.TryGetValue(player, out var box))
+            box.Value = active;
+        else if (active)
+            StatTailwindStates.AddOrUpdate(player, new System.Runtime.CompilerServices.StrongBox<bool>(true));
+    }
+
+    static bool HasStatTailwindActive(Player player) =>
+        player.PlayerLife > 0 && StatTailwindStates.TryGetValue(player, out var box) && box.Value;
 
     static int ascendancyBuffsInstalled;
 
@@ -234,9 +247,10 @@ public static partial class Game
     static DamagePacket ObserveFullLifeHitForIntimidate(Player player, IReadOnlyDictionary<uint, int> playerStats,
         SpawnedMonster monster, DamagePacket rolled)
     {
-        if (playerStats.GetValueOrDefault(Stat.PermanentlyIntimidateEnemiesYouHitOnFullLife) != 0
-            && monster is { Hostile: true, Dead: false, MaxLife: > 0 } && monster.Life >= monster.MaxLife
-            && !double.IsPositiveInfinity(monster.IntimidatedUntil))
+        if ((playerStats.GetValueOrDefault(Stat.PermanentlyIntimidateEnemiesYouHitOnFullLife) != 0
+                && !double.IsPositiveInfinity(monster.IntimidatedUntil)
+                || playerStats.GetValueOrDefault(Stat.CrushOnHitMsVsFullLifeEnemies) > 0)
+            && monster is { Hostile: true, Dead: false, MaxLife: > 0 } && monster.Life >= monster.MaxLife)
             FullLifeHitMarks.GetOrCreateValue(monster).MarkedAt = AreaTime(player);
         return rolled;
     }
@@ -446,14 +460,16 @@ public static partial class Game
         bool hasSelf = HasRelevantPassiveBuffs(player);
         bool hasState = AscendancyBuffStates.TryGetValue(player, out var state);
         bool hasSelfArmour = sources.GetValueOrDefault(Stat.YouAndNearbyAlliesArmourPlusIfHaveImpaledRecently) > 0;
-        if (!hasSelf && !hasState && !hasSelfArmour && !AnyPeerHasRelevantPassiveBuffs(player))
+        double vaalTailwindUntil = VaalTailwindUntil(player);
+        if (!hasSelf && !hasState && !hasSelfArmour && vaalTailwindUntil == 0 && !AnyPeerHasRelevantPassiveBuffs(player))
             return sources;
         double now = AreaTime(player);
         var heartstopper = hasSelf ? HeartstopperPhaseAt(player, now) : null;
         var allyAuras = CollectAllyPassiveAuras(player, now, sources);
         int galeStacks = hasState ? state!.PruneGaleForce(now) : 0;
 
-        bool needsTailwind = allyAuras.HasTailwind && sources.GetValueOrDefault(Stat.HasTailwind) == 0;
+        if (vaalTailwindUntil > 0) StatsChangeAt(vaalTailwindUntil, () => ResourceEffectsTime(player));
+        bool needsTailwind = (allyAuras.HasTailwind || vaalTailwindUntil > 0) && sources.GetValueOrDefault(Stat.HasTailwind) == 0;
         bool needsChange = heartstopper.HasValue || needsTailwind || galeStacks > 0
             || allyAuras.ImpaleMaxPhys > 0 || allyAuras.ReplenishingLifeRegenPerMin > 0 || allyAuras.ImpaledArmour > 0;
         if (!needsChange) return sources;
@@ -564,7 +580,13 @@ public static partial class Game
 
     static bool NeedsAscendancyTick(Player player) =>
         AscendancyBuffStates.TryGetValue(player, out _)
-        || HasRelevantPassiveBuffs(player)
+        || player.ResourceEffectsState is ResourceEffectsState { VaalTailwindUses.Count: > 0 }
+        || HasPassiveBuffTick(player);
+
+    static bool HasPassiveBuffTick(Player player) =>
+        HasRelevantPassiveBuffs(player)
+        || HasStatTailwindActive(player)
+        || (AscendancyBuffStates.TryGetValue(player, out var twState) && twState.ShownTailwind)
         || (player.PlayerLife > 0 && player.StatSourcesCache?.Sources is { } cached
             && cached.GetValueOrDefault(Stat.GainAdrenalineForXSecondsOnLowLifeUnlessYouHaveAdrenaline) > 0)
         || AnyPeerHasRelevantPassiveBuffs(player);
@@ -575,7 +597,12 @@ public static partial class Game
     {
         if (player.Closed || player.LeavingArea || !NeedsAscendancyTick(player)) return;
 
-        var state = AscendancyBuffStates.GetOrCreateValue(player);
+        if (!AscendancyBuffStates.TryGetValue(player, out var state))
+        {
+            state = new() { VaalTailwindOnly = !HasPassiveBuffTick(player) };
+            AscendancyBuffStates.Add(player, state);
+        }
+        else if (state.VaalTailwindOnly && HasPassiveBuffTick(player)) state.VaalTailwindOnly = false;
         bool statsDirty = false;
         bool nearbyDirty = false;
 
@@ -611,8 +638,13 @@ public static partial class Game
 
         // 3. Player + nearby ally buff icons (Tailwind, Master of Metal, Replenishing Presence).
         var allyAuras = CollectAllyPassiveAuras(player, now, player.StatSourcesCache?.Sources);
-        SyncToggleBuff(player, TailwindBuffRow, allyAuras.HasTailwind, ref state.ShownTailwind, ref statsDirty,
-            allyAuras.HasTailwind ? [unchecked((uint)allyAuras.TailwindActionSpeedMinusPct)] : null);
+        bool vaalTailwind = VaalTailwindUntil(player) > 0;
+        bool tailwind = allyAuras.HasTailwind || vaalTailwind || HasStatTailwindActive(player);
+        if (!vaalTailwind && player.ResourceEffectsState is ResourceEffectsState { VaalTailwindUses: not null } resources)
+            resources.VaalTailwindUses = null;
+        int tailwindSpeed = allyAuras.HasTailwind ? allyAuras.TailwindActionSpeedMinusPct : -8;
+        SyncToggleBuff(player, TailwindBuffRow, tailwind, ref state.ShownTailwind, ref statsDirty,
+            tailwind ? [unchecked((uint)tailwindSpeed)] : null);
         SyncToggleBuff(player, MasterOfMetalBuffRow, allyAuras.ImpaleMaxPhys > 0, ref state.ShownMasterOfMetal, ref statsDirty,
             allyAuras.ImpaleMaxPhys > 0 ? [(uint)allyAuras.ImpaleMinPhys, (uint)allyAuras.ImpaleMaxPhys] : null);
         SyncToggleBuff(player, ReplenishingPresenceBuffRow, allyAuras.ReplenishingLifeRegenPerMin > 0,
@@ -690,6 +722,7 @@ public static partial class Game
             player.ApplyMovementSpeedAt(now);
         }
         if (nearbyDirty) PresentNearby(player);
+        if (state.VaalTailwindOnly && !vaalTailwind) AscendancyBuffStates.Remove(player);
     }
 
     static void SyncToggleBuff(Player player, ushort buffRow, bool active, ref bool shown, ref bool statsDirty,

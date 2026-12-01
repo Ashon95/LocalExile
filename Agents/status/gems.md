@@ -122,6 +122,8 @@ Nothing yet.
   Multistrike repeats full swings within one paid use, cancels remaining repeats with the action, and keeps
   the native panel's per-hit damage convention.
   Melee Splash checks the radius of each strike before counting its targets, and `melee_splash` (Tribal Fury, items/enchants) plus `melee_splash_area_of_effect_+%` apply to Melee Strike skills only ([25](../docs/protocol/25-gem-supports.md)).
+  A melee Strike's skill record carries `virtual_number_of_spirit_strikes` and `virtual_melee_splash`,
+  from which the client draws its spirit strikes and splash.
   Maim, Bloodlust for melee physical-origin damage, Pulverise, Rage, Power Charge on Critical, Volatility, Combustion, Item Quantity, Item Rarity,
   Iron Grip and Iron Will apply their stats as well ([25](../docs/protocol/25-gem-supports.md)).
   Manaforged Arrows triggers off paid bow uses and channelled bow ticks and scales supported hit and ailment damage.
@@ -148,7 +150,12 @@ Nothing yet.
   Spell Echo repeats supported releases and area hits, including ordinary Ice Nova rings, a cast time apart
   (`SpellRepeats`; [11](../docs/protocol/11-skills.md) "Spell repeats"); checked with the real client (2026-11-04).
   Unleash stores seals per linked spell and spends them on extra projectile, area and summon releases.
-  Greater Spell Echo scales repeated area and projectile hits. Focused Channelling scales channelled area hits by elapsed whole seconds.
+  Greater Spell Echo scales repeated area and projectile hits. Focused Channelling scales channelled area hits and Winter Orb's projectiles by elapsed whole seconds,
+  and each paid channel tick costs 20% more per whole second channelled, up to double (`FocusedChannelCostPercent`).
+  Winter Orb keeps its damage bonus after release and resumes building it when the same orb is channelled again.
+  Its mana cost starts fresh on each hold, including when the orb is still active.
+  Infused Channelling reduces damage from hits by 12% (14% at 20% quality) while its supported skill is channelled,
+  including self-hits and Labyrinth traps.
   Meat Shield reduces damage taken by supported minions and lets targetable minions taunt on hit.
   Elemental Army scales supported minions' elemental damage and applies Exposure on hit.
   Spell Cascade places its extra areas one effective radius apart in a line, and across the aim with Greater and
