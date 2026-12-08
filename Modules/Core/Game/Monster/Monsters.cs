@@ -1106,6 +1106,7 @@ public static partial class Game
                 if (added.Hostile)
                     RegisterForScheduler(player.Area, id, added, AreaTime(player));
                 if (owned is not null) owned(id, added);
+                if (!friendly) ApplyPackLeaderMinionModsLocked(player.Area, added);
                 register?.Invoke(id);
             }
             if (friendly && !instanceOwned) player.MinionOrigins[id] = new(type, monster, (ushort)variety.Row, level, rarity);
@@ -2350,9 +2351,10 @@ public static partial class Game
             var (from, playerAt) = (order.From, order.Player);
             (beamOrigin, beamAim) = (from, playerAt);
             summonAim = playerAt;
-            // The client-drawn straight mortar retains the action order's aim throughout its windup
-            // (141ba7c30 -> 141b6c630). Reacquiring here at release would turn a dodged shot toward the player.
-            if (a.Projectile is { Variation: > 0, Lobbed: false }) projectileAim = playerAt;
+            // The client-drawn straight mortar and ordinary ranged attacks retain the action order's aim throughout
+            // windup (141ba7c30 -> 141b6c630). Reacquiring here at release would turn a dodged shot toward the player.
+            if (a.Projectile is { Variation: > 0, Lobbed: false } || ShouldUseOrdinaryMonsterProjectileFlight(a))
+                projectileAim = playerAt;
             // A storm is aimed where the player stood when the cast began; its falls scatter around that cell.
             if (a.Storm is not null) stormAim = a.AreaAtSelf ? from : playerAt;
             // An area skill lands where its action aims (a nova around its user), wherever the player goes meanwhile.
@@ -2449,7 +2451,8 @@ public static partial class Game
         // clip's contact, ahead of the native melee clock.
         double? stanceContact = a.Release is null ? StanceContact(player, m, a, seq) : null;
         if (AreaSetup.Runs(player) && !area && a.AreaRadius <= 0 && a.Hits <= 1 && a.Summon is null && a.Trap is null
-            && a.Strike is null && a.Storm is null && a.Projectile is null && actionType != VaalGlacialHammerAction)
+            && a.Strike is null && a.Storm is null && a.Projectile is null && actionType != VaalGlacialHammerAction
+            && !ShouldUseOrdinaryMonsterProjectileFlight(a))
         {
             bool useClock = meleeClock && stanceContact is null;
             double contactAt = useClock ? 0 : startedAt + seconds * (a.Release?.Fraction ?? stanceContact ?? (walkUp && m.Variety is { } variety
@@ -2600,6 +2603,13 @@ public static partial class Game
             }
             return false;
         }
+        if (ShouldUseOrdinaryMonsterProjectileFlight(a))
+        {
+            var ordinary = OrdinaryMonsterProjectileInfo(player, m, a);
+            LaunchMonsterProjectile(player, id, m, a with { Projectile = ordinary }, ordinary, action,
+                projectileAim, sequence: seq, hideVisual: true);
+            return false;
+        }
         if (a.IsDischarge)
         {
             if (MonsterKits.PrepareDischargeContactLocked(player, id, m, a) is not { } charged) return false;
@@ -2650,6 +2660,23 @@ public static partial class Game
                 await MonsterContact(player, id, m, action, seq, a);
             }
         return false;
+    }
+
+    static bool ShouldUseOrdinaryMonsterProjectileFlight(MonsterAttack attack) =>
+        attack.Ranged && attack.Projectile is null && attack.AreaRadius <= 0 && attack.Hits <= 1
+        && attack.Summon is null && attack.Trap is null && attack.Strike is null && attack.Storm is null
+        && !attack.NoContact;
+
+    static SkillCatalog.MonsterProjectileInfo OrdinaryMonsterProjectileInfo(Player player, SpawnedMonster m, MonsterAttack a)
+    {
+        var skills = SkillsFor(player);
+        if (a.Effect is int eff && skills.MonsterProjectile(eff, includeWeaponAttacks: true) is { } native)
+            return native with { Count = Math.Max(1, native.Count) + m.Mods.Effects.AdditionalProjectiles };
+        int speed = skills.Projectile(OrdinaryRangedAttack.Arrow)?.Speed is > 0 and var s ? s : 3260;
+        return new(OrdinaryRangedAttack.Arrow, speed, Lobbed: false, 1.0)
+        {
+            Count = Math.Max(1, 1 + m.Mods.Effects.AdditionalProjectiles),
+        };
     }
 
     /// <summary>Animation.dat <c>SpellAreaOfEffect</c>, which a summoner's actor plays as it summons (the Immolator's
@@ -3508,8 +3535,9 @@ public static partial class Game
             * SigilEnemyDamageFactor(player, m, now)
             * PlaguebringerEnemyDamageFactorLocked(player, m, now)
             * (ActiveMinionTaunter(player, id, m, now) is not null ? .9 : CompanionTauntedHitAgainstOtherFactor(player, m, now))
+            * TauntedEnemyNonTauntTargetFactor(player, m, now)
             * EnemyAuraHitDamageFactorLocked(player, m, here, now);
-        if (lessened < 1) (rolled, baseHit) = (rolled.Scale(lessened), baseHit.Scale(lessened));
+        if (lessened != 1) (rolled, baseHit) = (rolled.Scale(lessened), baseHit.Scale(lessened));
         double tauntedAreaFactor = LabBootEnchantMechanics.TauntedEnemyAreaDamageFactor(player, m, a, now, stats);
         if (tauntedAreaFactor != 1) (rolled, baseHit) = (rolled.Scale(tauntedAreaFactor), baseHit.Scale(tauntedAreaFactor));
         double eleAuraFactor = EnemyAuraElementalDamageFactorLocked(player, m, here, now);
@@ -3719,7 +3747,8 @@ public static partial class Game
         var incomingAilments = MergeMonsterModAilments(a.Ailments, m.Effects);
         double dotAuraFactor = EnemyAuraDotDamageFactorLocked(player, m, here, now);
         var dotBaseHit = dotAuraFactor < 1 ? baseHit.Scale(dotAuraFactor) : baseHit;
-        if (!BlockedByCursedEnemyAilmentImmunity(m, stats, now) && !IsMonsterExtinguished(m, now))
+        if (!BlockedByCursedEnemyAilmentImmunity(m, stats, now) && !IsMonsterExtinguished(m, now)
+            && !MonsterSuppressedByLinkBeamLocked(player, m, stats, now))
         {
             var takenForAilments = ailmentTaken.Select((_, r) =>
                 new(FortificationDamageTakenLocked(player, (int)r.Min, now, stats), FortificationDamageTakenLocked(player, (int)r.Max, now, stats)));

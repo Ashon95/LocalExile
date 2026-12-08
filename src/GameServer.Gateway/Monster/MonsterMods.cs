@@ -461,7 +461,8 @@ public sealed class MonsterModCatalog
         Stat.EvasionRatingPlusPct, Stat.AccuracyRatingPlusPct, Stat.AlwaysCrit,
         Stat.LifeRegenerationRatePerMinutePct, Stat.RareMonsterModSpellDamageTakenPlusPctFinal, Stat.BaseDamageTakenPlusPct,
         Stat.MonsterBaseBlockPct, Stat.BaseCannotBeStunned, Stat.HitDamagePlusPctPer10PctMissingEnemyLife,
-        Stat.SelfTakeNoExtraDamageFromCriticalStrikes, Stat.AvoidImpalePct, Stat.CannotHaveLifeLeechedFrom,
+        Stat.SelfTakeNoExtraDamageFromCriticalStrikes, Stat.AvoidImpalePct, Stat.AvoidPoisonPct, Stat.AvoidBleedPct,
+        Stat.AvoidAllElementalStatusPct, Stat.CannotBeTaunted, Stat.CannotHaveLifeLeechedFrom,
         Stat.CannotHaveManaLeechedFrom, Stat.GlobalAlwaysHit, Stat.MonsterGrantsNoFlaskCharges,
         Stat.GlobalBleedOnHit, Stat.BleedingDamagePlusPct, Stat.BaseBleedDurationPlusPct, Stat.MonsterBleedingDamagePlusPctFinal,
         Stat.GlobalPoisonOnHit, Stat.BasePoisonDamagePlusPct, Stat.BasePoisonDurationPlusPct, Stat.MonsterPoisonDamagePlusPctFinal,
@@ -492,6 +493,8 @@ public sealed class MonsterModCatalog
         Stat.ProjectileDamagePlusPctMaxAsDistanceTravelledIncreases,
         Stat.CyclingDamageResistancePct, Stat.BaseActorScalePlusPct,
         Stat.SelfWitherDurationPlusPct, Stat.Hexproof, Stat.ReflectHexesChancePct,
+        Stat.LifeLeechSpeedPlusPct, Stat.IgniteDamagePlusPct,
+        Stat.ActorScalePlusPctGrantedToPackMembersOnDeath, Stat.MaximumLifePlusPctGrantedToPackMembersOnDeath,
         MapHiddenLifeStat, MapHiddenDamageStat,
     };
 
@@ -526,6 +529,8 @@ public sealed class MonsterModCatalog
         "MonsterModBurningGroundOnDeath", "MonsterModBurningGroundOnDeathSanctum", "MonsterModBurningGroundTrail",
         "MonsterModChilledGroundOnDeath", "MonsterModShockedGroundOnDeath", "MonsterModShockedGroundTrail",
         "MonsterModApplyRandomMark",
+        "MonsterModStrongerMinions",
+        "MonsterModFlameBeacon", "MonsterModFrostBeacon", "MonsterModLightningBeacon",
     ];
 
     /// <summary>Whether a monster mod can be honoured (the pool's filter, and the PR's table). A mod with a buff, a
