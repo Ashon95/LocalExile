@@ -83,13 +83,20 @@ public static partial class Game
             }
             RecoupHitLocked(player, recouped, now, stats);
             if (shifted[DamageType.Physical].Min > 0 || type == DamageType.Physical)
-                PreventedDamageOf(player).Add(now, shifted[DamageType.Physical].Min - physicalDealt);
+            {
+                double preventedPhysical = shifted[DamageType.Physical].Min - physicalDealt;
+                PreventedDamageOf(player).Add(now, preventedPhysical);
+                RecordDivineShieldPreventedLocked(player, now, preventedPhysical, stats);
+            }
+            // Ghost Dance: lose 1 Ghost Shroud to recover ES before taking the hit, as for a monster's hit.
+            ConsumeGhostShroudOnHitLocked(player, now, stats);
             uint lifeBefore = player.PlayerLife;
             int lifeDamage = DamagePlayerHitFrom(player, physicalDealt, Math.Max(0, dealt - physicalDealt - chaosDealt), chaosDealt,
                 now, stats, recouped, attacker: 0, enemyHit: true, reportHit: source is not null && GameEvents.MonsterHitTaken.Any,
                 out var report);
             player.PlayerLife = (uint)Math.Max(0, (long)lifeBefore - lifeDamage);
-            if (dealt > 0 && player.PlayerLife > 0) LeechOnHitTakenLocked(player, dealt, now, stats);
+            if (player.PlayerLife > 0 && report.LifeLeech > 0)
+                ApplyOwnedLeechLocked(player, LeechOf(player), report.LifeLeech, 0, now);
             TrimLeechLocked(player);
             RecordIncomingHitLocked(player, stats, now, spell, blocked, suppressed, lifeDamage, dealt > 0, attack: !spell);
             RecentHitLifeLossOnHitLocked(player, now);

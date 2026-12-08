@@ -588,6 +588,7 @@ public static class PanelStats
     /// according to movement state. Only the recovery finals read them; the raw inputs the player stats carry stay unchanged.</summary>
     public static Func<uint, int> WhileMoving(Func<uint, int> get, bool moving) => name => get(name) + name switch
     {
+        Stat.BaseLifeRegenerationRatePerMinute => moving ? get(Stat.LifeRegenerationPerMinuteWhileMoving) : 0,
         Stat.LifeRegenerationRatePerMinutePct => moving
             ? get(Stat.LifeRegenerationRatePerMinutePctWhileMoving)
             : get(Stat.LifeRegenerationRatePerMinutePctWhileStationary),
@@ -683,10 +684,12 @@ public static class PanelStats
     /// <summary>
     /// Character.ot's <see cref="BaseManaRegenPctPerMinute"/> plus <c>mana_regeneration_rate_per_minute_%</c> of maximum
     /// mana and flat <c>base_mana_regeneration_rate_per_minute</c> (Clarity), raised by regeneration then recovery increases.
+    /// None under <c>no_mana_recovery</c> (Soul Catcher's effect): the client steps its globe by this rate.
     /// </summary>
     public static double ManaPerMinute(Func<uint, int> get, uint maxMana) =>
         get(Stat.MapPlayersNoRegenerationIncludingEs) != 0 || get(Stat.NoManaRegeneration) != 0
-            || get(Stat.CannotLeechOrRegenerateMana) != 0 ? 0 : GrossManaRegenerationPerMinute(get, maxMana);
+            || get(Stat.CannotLeechOrRegenerateMana) != 0 || get(Stat.NoManaRecovery) != 0
+            ? 0 : GrossManaRegenerationPerMinute(get, maxMana);
 
     public static double GrossManaRegenerationPerMinute(Func<uint, int> get, uint maxMana) =>
         (maxMana * (BaseManaRegenPctPerMinute + (double)get(Stat.ManaRegenerationRatePerMinutePct)) / 100.0
