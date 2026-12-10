@@ -1,9 +1,58 @@
 using System.Net.Sockets;
+using GameServer.Core;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.Protocol.Login;
 
 public static partial class Game
 {
+    static (byte Slot, byte X, byte Y)[] AnimatedGuardianPanelSlots = [];
+
+    static void LoadAnimatedGuardianPanelSlots() =>
+        AnimatedGuardianPanelSlots = [.. ClientTables.TableOrEmpty("AnimatedGuardianInventories")
+            .Select(row => ((byte)row.Int("Inventory"), (byte)row.Int("__col1"), (byte)row.Int("__col4")))];
+
+    static Task SyncAnimatedGuardianPanel(Player player)
+    {
+        const byte row = PlayerInventories.AnimatedGuardianEquipment;
+        var state = player.Summons;
+        var items = ItemsOf(player);
+        Dictionary<byte, Item> equipment;
+        (Dictionary<byte, Item>? Equipment, uint[]? ItemIds) shown;
+        GolemState.Golem? guardian;
+        Dictionary<byte, Item>? next;
+        GameArea area;
+        using (ProjectileMutation(player, advance: false))
+        {
+            equipment = state.GuardianEquipment;
+            shown = state.PresentedGuardianEquipment;
+            if (equipment.Count == 0 && shown.ItemIds is null) return Task.CompletedTask;
+
+            // Saved inventory contents from older versions remain recoverable through the remove-only panel.
+            guardian = equipment.Count > 0 && items.Items(row).Count == 0
+                ? state.Fighters.Values.FirstOrDefault(f => f.Definition.Kind == "AnimatedGuardian" && !f.Monster.Dead && f.Monster.Life > 0)
+                : null;
+            next = guardian is null ? null : equipment;
+            if (ReferenceEquals(shown.Equipment, next)) return Task.CompletedTask;
+            area = player.Area;
+        }
+
+        // These ids exist only on the client. The authoritative items stay on the guardian.
+        InventoryItem[] added = next is null ? [] : [.. AnimatedGuardianPanelSlots.Where(slot => next.ContainsKey(slot.Slot))
+            .Select(slot => new InventoryItem(0x7000_0000u + slot.Slot, slot.X, slot.Y,
+                next[slot.Slot] with { MercenaryLocked = true }))];
+        return Send(player, [], $"0x00bf Animated Guardian panel items {added.Length}",
+            atGate: () =>
+            {
+                if (!CurrentGameWork || player.Closed || player.LeavingArea || player.Area != area
+                    || !ReferenceEquals(equipment, state.GuardianEquipment) || state.PresentedGuardianEquipment != shown
+                    || (guardian is not null && (guardian.Monster.Dead || guardian.Monster.Life == 0 || items.Items(row).Count > 0)))
+                    return null;
+                var message = InstanceItems.InventoryChange(PlayerInventories.InventoryId(row), items.NextRevision(row), shown.ItemIds ?? [], added);
+                state.PresentedGuardianEquipment = next is null ? default : (next, [.. added.Select(item => item.Id)]);
+                return message;
+            });
+    }
+
     internal sealed record AnimatedGuardianGear(Dictionary<byte, Item> Reference, Dictionary<byte, Item> Equipment);
 
     internal sealed record AnimatedSource(uint Id, WorldItemObject? Ground, Dictionary<byte, Item> Equipment,
@@ -107,9 +156,28 @@ public static partial class Game
     static bool SpiritGuardsAnimatedWeapon(GolemState.Golem fighter) =>
         fighter.Definition.Id == "AnimateWeapon" && fighter.Weapon is { Melee: false };
 
-    static IReadOnlyList<VisibleItem> SummonLooks(GolemState.Golem fighter) => fighter.Equipment
-        .Where(p => SummonVisibleSlots.ContainsKey(p.Key)).Select(p => (Slot: SummonVisibleSlots[p.Key], Look: LookOf(p.Value)))
-        .Where(p => p.Look is not null).Select(p => p.Look! with { Slot = p.Slot }).ToArray();
+    static IReadOnlyList<VisibleItem> SummonLooks(Player player, GolemState.Golem fighter)
+    {
+        var items = ItemsFor(player);
+        var looks = new List<VisibleItem>();
+        foreach (var (row, item) in fighter.Equipment)
+        {
+            if (!SummonVisibleSlots.TryGetValue(row, out byte slot) || items.ByHash(item.TypeHash) is not { } baseType) continue;
+            ushort visual = items.IsVisual(item.VisualIdentity) ? item.VisualIdentity : baseType.VisualIdentity;
+            ushort skinVisual = 0;
+            if (item.SkinTransferSource is { } donor)
+            {
+                if (items.IsVisual(donor.VisualIdentity)) skinVisual = donor.VisualIdentity;
+                else if (items.ByHash(donor.TypeHash) is { } donorType) skinVisual = donorType.VisualIdentity;
+            }
+            looks.Add(new VisibleItem(slot, visual, baseType.Stance,
+                baseType.ClassRow is >= 0 and < 255 ? (byte)(baseType.ClassRow + 1) : (byte)1)
+            {
+                SkinVisual = skinVisual,
+            });
+        }
+        return looks;
+    }
     static readonly IReadOnlyDictionary<byte, byte> SummonVisibleSlots = new Dictionary<byte, byte>
         { [1] = 2, [2] = 0, [3] = 1, [4] = 4, [5] = 11, [6] = 8, [7] = 9, [8] = 5, [9] = 6, [10] = 10 };
 
@@ -125,6 +193,9 @@ public static partial class Game
         var centres = enemies.Where(e => Dist(origin, e.At) <= range + LivingCollision.Size(e.Monster))
             .OrderByDescending(e => e.Id == action.Target).ThenBy(e => Dist(e.At, action.Aim)).ThenBy(e => e.Id)
             .Take(count).Select(e => e.At).ToArray();
+        // The client's minion action does not create the lightning impact on its own.
+        foreach (var centre in centres.Length > 0 ? centres : [action.Aim])
+            PresentAreaImpact(player, SmiteArt(0).Strike, origin, centre, ability.Radius);
         foreach (var enemy in enemies)
             if (centres.Any(centre => Dist(centre, enemy.At) <= ability.Radius + LivingCollision.Size(enemy.Monster)))
                 GolemHitLocked(player, guardian, ability, enemy.Id, enemy.Monster, now);

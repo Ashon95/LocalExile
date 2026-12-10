@@ -395,6 +395,7 @@ public static partial class Game
             player.RecentEvents.RecordAmount(StatConditions.UsedWarcry, now);
             TriggerEarthshatterSpikesLocked(player, at, radius, now);
             stats = AreaPlayerStats(player);
+            OnWarcryReleasedLocked(player, at, radius, now, effectId, stats);
             GainValourLocked(player, stats, stats.GetValueOrDefault(Stat.BannerGainXResourcesOnWarcry));
             GrantWarcryMasteryRageLocked(player, at, radius, now, effectId, stats);
             // Warcry2 Mastery: "Recover 15% of Life when you use a Warcry".
@@ -597,7 +598,7 @@ public static partial class Game
                     var taken = new HitTakenRules(0, witheredElemental, false);
                     int chaosDamage = MonsterHitChaosDamage(m, resisted, false, now, damage, taken);
                     void LeechFromExplosion() => LeechOnHitTargetLocked(player, m,
-                        MonsterTakenComponents(m, resisted, spell: false, now, taken), damage, leech!, targetId);
+                        MonsterTakenComponents(m, resisted, spell: false, now, taken), damage, leech!, targetId, critical: critical);
                     var cull = Cull.Of(stats, null, critical, spell: false, weaponHit: false);
                     if (ApplyTypedMonsterHitLocked(player, m, damage, chaosDamage, playerStats: stats, cull: cull, critical: critical,
                         onAccepted: leech is null ? null : LeechFromExplosion, breakdown: resisted) is not { } applied) continue;
@@ -606,8 +607,8 @@ public static partial class Game
                         if (canPoison)
                         {
                             var poisonOnTarget = added.IsZero
-                                ? poison ??= SecondaryExplosionPoison(source.PoisonBase(physical), conversion, Get)
-                                : SecondaryExplosionPoison(source.PoisonBase(physicalOnTarget), conversion, Get);
+                                ? poison ??= SecondaryExplosionPoison(player, source.PoisonBase(physical), conversion, Get)
+                                : SecondaryExplosionPoison(player, source.PoisonBase(physicalOnTarget), conversion, Get);
                             ApplySecondaryExplosionPoison(player, targetId, m, resisted, critical, stats, poisonOnTarget, now, rng);
                         }
                         InflictMonsterBlind(player, targetId, m, now, blind, spell: false, critical, rng);

@@ -353,7 +353,44 @@ public static class AreaTransitionCatalog
         var placed = FromExits(area.Id, area.Hash16, labyrinth ?? area.Connections ?? [], level.Exits, notes, level.Entrances,
             openDisabled: labyrinth is not null, seed: seed);
         if (area.Id == LabyrinthDay.Plaza) placed.AddRange(LabyrinthEntrances(area.Hash16, level, notes));
+        var trialGates = level.RoomObjects.Where(o => o.Type is LabyrinthTrials.MapTrialGate or LabyrinthTrials.MapTrialReturnGate)
+            .Where(o => ServerLevels.WithinReach(level.Walk, level.Width, level.Height, o.X, o.Y, 13)).ToArray();
+        AddMapTrialTransitions(placed, area.Id, area.Hash16, trialGates, seed);
         return placed;
+    }
+
+    internal static void AddMapTrialTransitions(List<AreaTransitionObject> placed, string area, ushort areaHash,
+        IReadOnlyList<PlacedTileObject> rooms, uint seed)
+    {
+        bool inTrial = LabyrinthTrials.For(area) is { } trial && LabyrinthTrials.Tier(trial) == 4;
+        if (inTrial)
+        {
+            foreach (var gate in rooms.Where(o => o.Type is LabyrinthTrials.MapTrialGate or LabyrinthTrials.MapTrialReturnGate)
+                         .DistinctBy(o => (o.X, o.Y)))
+            {
+                placed.RemoveAll(t => t.GridX == gate.X && t.GridY == gate.Y);
+                placed.Add(new AreaTransitionObject(gate.X, gate.Y, areaHash, gate.Model, Rotation: gate.Rotation,
+                    Height: float.IsNaN(gate.Z) ? null : gate.Z) { SourceType = gate.Type });
+            }
+            return;
+        }
+
+        if (!ServerLevels.IsMapArea(area)) return;
+        const string entryRoom = "Metadata/Terrain/Labyrinth/RoomSets/LabyrinthTrial.arm";
+        var entrance = rooms.FirstOrDefault(o => o.Type == LabyrinthTrials.MapTrialGate
+            && o.SourceRoom?.Room.Path.Equals(entryRoom, StringComparison.OrdinalIgnoreCase) == true);
+        if (entrance is null) return;
+        var destinations = LabyrinthTrials.Trials.Where(t => LabyrinthTrials.Tier(t) == 4)
+            .OrderBy(t => t.Area, StringComparer.Ordinal).Select(t => HashOf(t.Area)).OfType<ushort>().ToArray();
+        if (destinations.Length == 0) return;
+        var destination = destinations[(int)(seed % (uint)destinations.Length)];
+        placed.RemoveAll(t => t.GridX == entrance.X && t.GridY == entrance.Y);
+        placed.Add(new AreaTransitionObject(entrance.X, entrance.Y, destination, entrance.Model, Rotation: entrance.Rotation,
+            Height: float.IsNaN(entrance.Z) ? null : entrance.Z)
+        {
+            SourceType = entrance.Type,
+            Label = LabelHash("ObjectDisplayTextLabyrinthTrialDoor"),
+        });
     }
 
     /// <summary>The Aspirants' Plaza's way into the Labyrinth: the entrance tile's LabyrinthAreaTransition (behind the door
@@ -387,12 +424,17 @@ public static class AreaTransitionCatalog
         return connections;
     }
 
+    /// <summary>Connections whose model-less entrance point is only where the player lands: The Slave Pens from The Ascent's
+    /// Resonator portal and The Aqueduct from The Upper Sceptre of God's one-way drop (poewiki: "though you cannot travel
+    /// back to The Ascent", "though you can not travel back to the Upper Sceptre of God").</summary>
+    static readonly HashSet<(string Area, string To)> ArrivalOnly = [("1_5_1", "1_4_7"), ("1_4_1", "1_3_18_2")];
+
     /// <summary><see cref="FromLayout"/> for an area's id, HASH16, WorldAreas connections and placed exits.
     /// <paramref name="entrances"/> (the layout's entrance points): an enabled "entranceN" that got no object, to an area
     /// no other exit leads to, is an exit without a model at its point. In the game that is a portal or an NPC's boat
     /// that appears there (The Harvest's way to Highgate after Malachai, Weylam's boat at The Beacon and the Brine King's
     /// Reef), or a town's exit no tile marks (Karui Shores' camp.arm "entrance1" to Oriath, as the atlas's point-only
-    /// exits); a quest gate on the destination still applies (Quests.FlagToEnter).</summary>
+    /// exits); a quest gate on the destination still applies (Quests.FlagToEnter). Not for <see cref="ArrivalOnly"/>.</summary>
     public static List<AreaTransitionObject> FromExits(string areaId, ushort areaHash, IReadOnlyList<AtlasConnection> connections,
         IReadOnlyList<PlacedExit> exits, List<string> notes, IReadOnlyList<EntrancePoint>? entrances = null, bool openDisabled = false) =>
         FromExits(areaId, areaHash, connections, exits, notes, entrances, openDisabled, seed: 0);
@@ -449,6 +491,7 @@ public static class AreaTransitionCatalog
                         Type: teleportType)
                         { TeleportTo = target, Kind = 1, Label = LabelHash(e.Label), SourceType = o.Type, LayoutDisabled = !e.Enabled, Feature = e.Feature, StateMachine = teleportSm });
                     notes.Add($"{what}: teleport{e.Number}{(e.Enabled ? "" : "disabled")}{(e.Label is null ? "" : "-" + e.Label)} to ({target.X}, {target.Y}) within the area ({e.Why})");
+                    placed[^1] = placed[^1] with { TeleportNumber = e.Number };
                     break;
                 case ExitKind.Teleport:
                     notes.Add($"{what}: teleport{e.Number} ({e.Why}), not created");
@@ -482,6 +525,11 @@ public static class AreaTransitionCatalog
         foreach (var p in entrances ?? [])
         {
             if (!p.Enabled || connections.FirstOrDefault(c => c.Index == p.Number) is not { } to || IsDeadEnd(to.Hash16)) continue;
+            if (ArrivalOnly.Contains((areaId, to.Id)))
+            {
+                notes.Add($"entrance{p.Number} → {to.Id} at its point ({p.X}, {p.Y}): an arrival point only, no way back");
+                continue;
+            }
             if (exits.Any(e => e.Kind == ExitKind.Entrance && e.Enabled && e.Number == p.Number)) continue;
             if (placed.Any(t => t.DestinationHash16 == to.Hash16 && t.TeleportTo is null)) continue;
             placed.Add(new AreaTransitionObject(p.X, p.Y, to.Hash16) { Entrance = p.Number });

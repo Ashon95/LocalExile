@@ -301,7 +301,7 @@ public static partial class Game
     // base_physical_damage_%_of_maximum_life/energy_shield_to_deal_per_minute (lethal, as the trial traps' is; energy
     // shield first). A kill while it lasts refreshes its duration (ActiveSkills blood_rage); a new cast restarts it.
     // shortcut: increased buff effect and the degeneration's damage-over-time modifiers are not applied.
-    static async Task StartBloodRage(Player player, ushort skillId)
+    internal static async Task StartBloodRage(Player player, ushort skillId)
     {
         var gem = SupportedSkill(player, skillId);
         var own = gem.Stats;
@@ -359,7 +359,7 @@ public static partial class Game
                     && s.WornGrant is { EffectId: JunBloodRageEffect } grant && grant.Host == source.Host);
                 if (skill?.WornGrant is not { } item) return;
                 double now = AreaTime(player);
-                if (now < LinkedTriggersOf(player).ReadyAt.GetValueOrDefault(skill.Effect)) return;
+                if (!TriggerCooldownReadyLocked(player, skill.Effect, skill.Level, now)) return;
                 var gem = SupportedSkill(player, skill.Id);
                 if (!gem.RequirementsMet || gem.WornGrant != item || PlacedKind(gem) is not (false, false)
                     || IsTotemSkill(player, skill.Id) || gem.Supports.Any(s => s.Effect.Added.Contains(36))

@@ -138,7 +138,8 @@ Part of [Status](../Status.md); what to build next in this area is in
    (75/50/25% life gates, flood, tide, storm, defensive stance, minions and boss life bar): all three floods,
    tide buff entry/exit, combat and the post-kill Act 7 transition were verified live 2026-11-06.
    A party member can finish while the instance host stays at the entrance or dies; late joins retain valid packets.
-  The Belly side door and the four arena entrances open (the doors go when used or their guardian dies). Malachai's
+  The Belly side doors and the wall to The Harvest open in place with their animation and stay open (when used, after
+  Piety's talk); the four arena doors go when their guardian dies. Malachai's
   first form retreats at 70% life. His second form starts at 92% in the next arena, and his portal returns to Highgate.
   The Ossuary `PurityBox` triggers a skeleton ambush and its lever opens the passage after the Sign is taken.
   Control Blocks spawns `DestroyedOriathObstructions` after `a5q4-KilledBoss`.
@@ -147,8 +148,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   Docs: [12](../docs/protocol/12-quests.md) §13–15; [act 4](../docs/game/campaign/act4.md),
   [act 5](../docs/game/campaign/act5.md), [act 6](../docs/game/campaign/act6.md).
 - The Pantheon: all 12 gods unlock from their boss kills, C→S 0x1ee saves and publishes major/minor choices, every god
-  power and upgrade stat evaluates in combat/recovery/flasks, Divine Vessels capture souls in maps into the Map Device,
-  and Sin's `UnlockPantheonPowerFromItem()` consumes filled vessels and opens the panel (not checked live).
+  power and upgrade stat evaluates in combat/recovery/flasks, Divine Vessels capture souls into the Map Device when the
+  owner is in the map at the boss kill, and Sin's `UnlockPantheonPowerFromItem()` consumes filled vessels and opens the
+  panel (not checked live).
   Code: `Modules/Core/Player/Pantheon`, Gateway `Player/PantheonCatalog.cs`, `World/MapDevice.cs`, Core
   `InstancePantheon.cs`.
   Docs: [pantheon](../docs/game/campaign/pantheon.md).
@@ -185,6 +187,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   `maven_boss` real witnessing and Crucible flow, `tangle` and `cleansing_fire` Eldritch influence, Altars, and 28-map
   trackers, `ThreadsOfTheOriginator` and `Colourful Roses` Zana/Eagon Memory Tears, Astrolabes, Memory Vaults, 3.29
   Atlas Anomalies, all nine Atlas Books of Skill, and Merciless/Eternal Labyrinth (`labyrinth_a11`).
+  Map Labyrinth trials drop an Offering at the end plaque. Both exits return to the original map instance.
   Code: `Modules/Core/World/Atlas/`, `Modules/Core/World/QuestObjects/Acts/Act11.cs`, `NpcScripts.cs`.
   Docs: [21](../docs/protocol/21-hideouts.md).
 
@@ -219,6 +222,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   Direct and area hits leave the dialogue leader available until the instance starts a fight.
   An allied leader accepts both rivals' amulets for the reward, then offers the Apex; killing all three leads to Eramir.
   Bandit respec uses the Book of Reform recipe (20 Regrets + amulet) and right-click flag, stat and passive swap.
+  `/passives` names the current bandit choice.
 - Characters whose activated waypoints carry a quest flag as an access flag (a1q1's Hillock for the Coast) skip that
   flag's world changes: with OfflineWitch, The Twilight Strand's wall was not created and its gate stood open.
 - Merveil's Caverns Trick Chests (`AmarissaTrickChest` in `1_1_11_1`, `AmbrosiaTrickChest` in `1_1_11_2`) spawn in

@@ -124,7 +124,11 @@ public static partial class Game
         var raw = SupportedAttackDamage.Raw(sourceWeapon, Get, new(handAccuracy));
         var conversion = SupportedAttackDamage.WithWeaponGains(
             DamageStats.Conversion(shotCharacter, Stats, attack: true), sourceWeapon, Get);
-        var ailmentContext = new AilmentPanelStats.Context("main_hand", Spell: false) { WeaponStats = sourceWeapon.LocalSources };
+        var ailmentContext = new AilmentPanelStats.Context("main_hand", Spell: false)
+        {
+            WeaponStats = sourceWeapon.LocalSources,
+            CapturePoisonAgainstVines = true,
+        };
         var ailmentRows = AilmentPanelStats.Compute(ailmentContext, raw, conversion, Get);
         var blindedRows = blindedCapture is null ? null
             : AilmentPanelStats.Compute(ailmentContext, raw, conversion, Get, additionalBlindedIncreased);
@@ -186,7 +190,7 @@ public static partial class Game
             OffHandWeapon = hand == AttackHand.Off,
             AccuracyMoreUnique = player.Pools.AccuracyMoreVsUniquePct, AccuracyMoreClose = player.Pools.AccuracyMoreInCloseRangePct,
             LocalStunThresholdReduction = sourceWeapon.LocalSources?.GetValueOrDefault(Stat.LocalStunThresholdReductionPlusPct) ?? 0,
-            AlwaysHits = Get(Stat.GlobalAlwaysHit) != 0, FarShot = Get(Stat.PlayerFarShot) != 0,
+            AlwaysHits = AttackAccuracyProfile.AlwaysHits(Get, null, sourceWeapon.LocalSources), FarShot = Get(Stat.PlayerFarShot) != 0,
             PointBlank = Get(Stat.KeystonePointBlank) != 0,
             ReturnMultiplier = ProjectileReturn.DamageMore(Get), Blind = BlindHitInput.Capture(character, weaponLocal: sourceWeapon.LocalSources),
             // The object flies at the height the clip releases it (the bow's nock, the wand's tip).

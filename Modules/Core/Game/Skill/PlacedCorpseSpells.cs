@@ -158,7 +158,7 @@ public static partial class Game
                 elementalSkill: IsElementalSkill(Player, supported.Effect));
             var mods = HitResistMods(caster, own);
             var penetration = Penetration.Of(caster, Stats, false, own);
-            var ailmentRows = AilmentPanelStats.Compute(new("secondary", false), packet, conversion, Get);
+            var ailmentRows = AilmentPanelStats.Compute(new("secondary", false) { CapturePoisonAgainstVines = true }, packet, conversion, Get);
             var ignite = RepeatAilment(IgniteSettingsFrom(ailmentRows, "secondary", Get, Player), multiplier);
             var poison = RepeatAilment(PoisonSettingsFrom(ailmentRows, "secondary", Get, player: Player), multiplier);
             var blind = BlindHitInput.Capture(caster, own);
@@ -194,7 +194,7 @@ public static partial class Game
                 int chaos = MonsterHitChaosDamage(monster, resisted, spell: false, now, damage, takenRules);
                 uint lifeBefore = monster.Life;
                 void LeechFromHit() => LeechOnHitTargetLocked(Player, monster,
-                    MonsterTakenComponents(monster, resisted, spell: false, now, takenRules), damage, leech!, id);
+                    MonsterTakenComponents(monster, resisted, spell: false, now, takenRules), damage, leech!, id, critical: critical);
                 if (ApplyTypedMonsterHitLocked(Player, monster, damage, chaos,
                         playerStats: playerHit ? caster : null, allyAt: playerHit ? null : at, cull: cull, critical: critical,
                         onAccepted: leech is null ? null : LeechFromHit, breakdown: resisted) is not { } accepted) continue;

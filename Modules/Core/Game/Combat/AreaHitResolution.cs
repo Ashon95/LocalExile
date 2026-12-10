@@ -19,9 +19,39 @@ public static partial class Game
         string BleedLog,
         StunHit Stun,
         SpawnedMonster.NativeKnockback? NativeKnockback,
-        bool StopLoop);
+        bool StopLoop,
+        bool BlockedFlinched = false);
 
-    static AreaSweepSnapshot? BuildSweepOffensiveSnapshotLocked(AreaHitExecutionState state, SpawnedMonster firstVictim)
+    sealed class PendingMeleeSplash((int Radius, double More) settings)
+    {
+        public readonly (int Radius, double More) Settings = settings;
+    }
+
+    static readonly RuleTable<AreaHitExecutionState, PendingMeleeSplash> PendingMeleeSplashes = new();
+    static readonly RuleTable<AreaSweepSnapshot, AreaSweepSnapshot> SplashAreaSnapshots = new();
+
+    static void SetPendingMeleeSplash(AreaHitExecutionState state, (int Radius, double More) settings) =>
+        PendingMeleeSplashes.AddOrUpdate(state, new(settings));
+
+    static void ExpandMeleeSplashLocked(AreaHitExecutionState state, uint strikeId, SpawnedMonster struck,
+        double at, (int Radius, double More) splash)
+    {
+        var player = state.Player;
+        var splashAt = struck.Walk.Position(at);
+        foreach (var (sid, sm) in player.Area.MonstersNear(splashAt, splash.Radius + 10))
+            if (sid != strikeId && sm.Hostile && !sm.Dead && sm.Life > 0 && sm.OwnerId is null && !sm.WorldHidden
+                && sm.Walk.Position(at) is var smAt
+                && MeleeSplash.InRange(splash.Radius, Dist(smAt, splashAt), LivingCollision.Size(sm))
+                && MeleeArcSight(player, splashAt, smAt))
+            {
+                (state.SplashIndexMore ??= [])[state.Targets.Count] = splash.More;
+                state.Targets.Add((sid, sm));
+                state.Overlay.Once?.Add(sid);
+            }
+    }
+
+    static AreaSweepSnapshot? BuildSweepOffensiveSnapshotLocked(AreaHitExecutionState state, SpawnedMonster firstVictim,
+        bool forceArea = false)
     {
         var context = state.Context;
         var overlay = state.Overlay;
@@ -67,18 +97,22 @@ public static partial class Game
             sweepMeleeWeapon = sourceWeapon.Melee;
             weaponWitherChance = local?.GetValueOrDefault(global::Stat.LocalWitheredOnHitFor2SecondsPctChance) ?? 0;
         }
-        bool? hitArea = overlay.Boneshatter?.Pulse ?? (overlay.InfernalBlast is not null ? true
-            : state.InfernalStrike || state.PestilentStrike ? false
-            : IsSmite(gem.Effect) ? overlay.SingleStrikeTarget is null : (bool?)null);
-        var capturedInputs = overlay.SuspendedSpell?.HitInputs ?? SupportedHitInputsFor(player, skillId, weapon: sourceWeapon,
-            charges: state.Discharge?.Charges, capturedGem: state.AdmittedGem, area: hitArea);
+        bool? hitArea = forceArea ? true
+            : overlay.Boneshatter?.Pulse ?? (overlay.InfernalBlast is not null ? true
+                : state.InfernalStrike || state.PestilentStrike ? false
+                : IsSmite(gem.Effect) ? overlay.SingleStrikeTarget is null : (bool?)null);
+        var capturedInputs = overlay.SuspendedSpell?.HitInputs ?? SupportedHitInputsFor(player, skillId, area: hitArea,
+            weapon: sourceWeapon, charges: state.Discharge?.Charges, capturedGem: state.AdmittedGem,
+            projectile: false, addedChaos: 0, totem: false, projectileTotemLife: null,
+            baseExtra: overlay.BaseExtra, meleeSplash: forceArea);
         if (capturedInputs is null)
             return null;
 
         var bothOff = shield is null && state.Hand == AttackHand.Both ? OffhandWeaponFor(player) : null;
         var offInputs = bothOff is not null
-            ? SupportedHitInputsFor(player, skillId, weapon: bothOff, charges: state.Discharge?.Charges,
-                capturedGem: state.AdmittedGem, area: hitArea)
+            ? SupportedHitInputsFor(player, skillId, area: hitArea, weapon: bothOff, charges: state.Discharge?.Charges,
+                capturedGem: state.AdmittedGem, projectile: false, addedChaos: 0, totem: false, projectileTotemLife: null,
+                meleeSplash: forceArea)
             : null;
         WeaponHitTrigger[]? weaponTriggers = null;
         if (state.OwnerContact && attackContact && !capturedInputs.Secondary
@@ -88,8 +122,9 @@ public static partial class Game
                 ? CaptureWeaponHitTriggers(player, skillId, state.Hand, sourceWeapon, offInputs is null ? null : bothOff,
                     meleeHit: SkillsFor(player).IsMelee(gem.Effect))
                 : overlay.RetainedAttack.WeaponHitTriggers;
-            TriggerGhostCannonsOnAttackLocked(player, state.Hand, sourceWeapon, offInputs is null ? null : bothOff,
-                firstVictim.Walk.Position(AreaTime(player)), AreaTime(player));
+            if (!forceArea)
+                TriggerGhostCannonsOnAttackLocked(player, state.Hand, sourceWeapon, offInputs is null ? null : bothOff,
+                    firstVictim.Walk.Position(AreaTime(player)), AreaTime(player));
         }
         BowKillTrigger? bowKillTrigger = state.OwnerContact && weaponAttack && !capturedInputs.Secondary && overlay.RetainedAttack is null
             ? CaptureBowKillTrigger(player, sourceWeapon, playerStats)
@@ -187,7 +222,7 @@ public static partial class Game
                 (_, dualWieldMore) = HandDamageMore(player, state.AdmittedGem.Stats);
             if (offInputs is not null)
                 sweepOffSpider = CaptureSpiderDamage(player, offInputs, targetEffectiveness, context: true,
-                    local: OffhandWeaponFor(player)?.LocalSources, bow: false, offHand: true, required: true,
+                    local: EquippedOffhandWeaponFor(player)?.LocalSources, bow: false, offHand: true, required: true,
                     extraIncreased: exertedIncreased);
         }
         var blindedProfile = additionalIncreased != 0 ? Profile(exertedIncreased + additionalIncreased) : null;
@@ -206,12 +241,15 @@ public static partial class Game
                 ?? SupportedCriticalMultiplier(player, skillId, sourceWeapon))
             + state.FlurryBonus.CriticalMultiplier;
         AttackAccuracyProfile accuracy = default;
+        AttackAccuracyProfile offHandAccuracy = default;
         if (!state.Spell)
         {
             long exertedAcc = !state.Attack ? 0 : ExertedAttackAccuracyIncrease(totalExertWarcries, playerStats, skillStats);
             accuracy = overlay.RetainedAttack is not null
                 ? overlay.RetainedAttack.Accuracy
                 : SupportedAccuracy(player, skillId, state.Hand, exertedAcc);
+            if (state.Hand == AttackHand.Both && overlay.RetainedAttack is null)
+                offHandAccuracy = SupportedAccuracy(player, skillId, AttackHand.Off, exertedAcc);
         }
         var skillCatalog = SkillsFor(player);
         bool isMeleeSkill = !state.Spell && skillCatalog.IsMelee(gem.Effect);
@@ -269,7 +307,8 @@ public static partial class Game
         }
         if (weaponAttack)
             ailmentSkillStats = WithWeaponHandDebuffStats(ailmentSkillStats, playerStats, local,
-                offHand: state.Hand == AttackHand.Off, otherWeapon: offInputs is not null ? bothOff?.LocalSources : null)
+                offHand: state.Hand == AttackHand.Off, otherWeapon: offInputs is not null ? bothOff?.LocalSources : null,
+                weaponClass: sourceWeapon.ItemClass)
                 ?? ailmentSkillStats;
 
         var hitRolls = HitRollsFor(playerStats);
@@ -277,9 +316,18 @@ public static partial class Game
         var sweepDamageRoll = WithExertedAttackRollModifiers(hitRolls.WithoutDamageScaling()
             .ForSkill(state.SkillStat, state.Spell, finalRepeat: finalSpellRepeat,
                 intelligence: player.Pools.Intelligence, elementalSkill: IsElementalSkill(player, gem.Effect),
-                effectId: state.EffectId, area: skillCatalog.IsArea(gem.Effect)),
+                effectId: state.EffectId, area: forceArea || skillCatalog.IsArea(gem.Effect)),
             state.CryExerted == true, totalExertWarcries, playerStats, skillStats)
             .ForWeapon(local).WithSkillLuck(extraArcRolls);
+        // Mace Mastery: "chance to deal Double Damage with Attacks if Attack Time is longer than 1 second".
+        int longAttackDouble = !state.Spell && state.Attack
+            ? playerStats.GetValueOrDefault(global::Stat.ChanceToDealDoubleAttackDamagePctIfAttackTimeLongerThan1Second) : 0;
+        if (longAttackDouble > 0
+            && (context.StrikeSeconds ?? SupportedAttackSeconds(player, skillId, state.Hand)) > 1.0)
+            sweepDamageRoll = sweepDamageRoll with
+            {
+                DoubleDamageChance = ActorScale.Saturate((long)sweepDamageRoll.DoubleDamageChance + longAttackDouble),
+            };
 
         bool hasElusiveCrit = skillStats.GetValueOrDefault(global::Stat.AdditionalCriticalStrikeChancePermyriadWhileAffectedByElusive) != 0;
         bool hasStunnedCritMult = (long)playerStats.GetValueOrDefault(global::Stat.CriticalStrikeMultiplierPlusVsStunnedEnemies)
@@ -308,6 +356,7 @@ public static partial class Game
             DualWieldMore = dualWieldMore,
             SweepMultiplier = sweepMultiplier,
             Accuracy = accuracy,
+            OffHandAccuracy = offHandAccuracy,
             Leech = leech,
             WeaponAttack = weaponAttack,
             ClawAttack = clawAttack,
@@ -414,6 +463,15 @@ public static partial class Game
                     return new(null, 0, 0, false, null, null, null, "", "", default, null, StopLoop: true);
             }
             var snap = state.Snapshot;
+            if (isSplashVictim)
+            {
+                if (!SplashAreaSnapshots.TryGetValue(snap, out var splashSnap))
+                {
+                    splashSnap = BuildSweepOffensiveSnapshotLocked(state, m, forceArea: true) ?? snap;
+                    SplashAreaSnapshots.AddOrUpdate(snap, splashSnap);
+                }
+                snap = splashSnap;
+            }
             var playerStats = snap.PlayerStats;
 
             // The target's condition is chosen before accuracy, crit RNG, on-hit hooks and the hit's own Blind.
@@ -579,19 +637,22 @@ public static partial class Game
             if (!state.Spell && !sunderShockwave && !effectiveAccuracy.CannotBeEvaded && overlay.Hammer?.CannotBeEvaded != true
                 && !m.AttackEvasion.Hits(hitChance, ProjectileWorldTime(player), player.AttackAccuracyRandom))
                 return default;
-            if (MonsterBlocks(m, AreaRng(player), state.Spell, hitAt, skillStats,
-                    attacker: playerStats, playerId: player.Id, weaponClass: snap.SweepWeaponClass, weaponLocal: snap.WeaponLocal))
+            bool monsterBlocked = MonsterBlocks(m, AreaRng(player), state.Spell, hitAt, skillStats,
+                attacker: playerStats, playerId: player.Id, weaponClass: snap.SweepWeaponClass, weaponLocal: snap.WeaponLocal);
+            if (monsterBlocked)
             {
                 Console.WriteLine($"[gateway] {player.Connection.Remote} {gem.Name} on 0x{id:x} ({m.Label}) blocked");
                 if (state.OwnerContact) QueueMonsterTempestShieldLocked(player, m, AreaTime(player));
-                return default;
+                if (overlay.RemoveStunAndKnockback || m.Invulnerable || m.CannotBeStunned || m.Effects.CannotBeStunned
+                    || m.Effects[global::Stat.CannotBeStunnedByBlockedHits] != 0 || hitAt < m.StunImmuneUntil)
+                    return default;
             }
 
             var damageRoll = snap.SweepDamageRoll.Against(m, hitAt);
             if (snap.HeavyStrikeDoubleDamage != 0)
                 damageRoll = damageRoll with { DoubleDamageChance = ActorScale.Saturate((long)damageRoll.DoubleDamageChance + snap.HeavyStrikeDoubleDamage) };
             damageRoll = WithAilmentDoubleDamage(damageRoll, player.Id, m, hitAt, playerStats);
-            if (!state.Spell && state.OwnerContact && snap.IsMeleeSkill)
+            if (!monsterBlocked && !state.Spell && state.OwnerContact && snap.IsMeleeSkill)
             {
                 double bleedMore = 1;
                 int fullLifeMore = skillStats.GetValueOrDefault(global::Stat.SupportDamageWhileOnFullLifePlusPctFinal);
@@ -604,7 +665,7 @@ public static partial class Game
             }
             var rolled = WithConditionalSupportDamageLocked(player, skillStats, !state.Spell, m,
                 GameEvents.WithOutgoingDamage(player, playerStats, m,
-                    damageRoll.RollBeforeCritical(contactHit, AreaRng(player), snap.CriticalDoubleDamage)),
+                    damageRoll.RollBeforeCritical(contactHit, AreaRng(player), snap.CriticalDoubleDamage, out var lightningLuck)),
                 ProjectileWorldTime(player), immolateResolved: snap.SweepSpider is not null);
             double targetHitMore = hex is null ? 1
                 : Math.Max(0, 1 + state.SkillStat(global::Stat.HexblastHitDamagePlusPctFinalIfHexed) / 100d);
@@ -617,7 +678,7 @@ public static partial class Game
 
             double at = ProjectileWorldTime(player);
             bool critical = ResolveVictimCriticalLocked(state, snap, id, m, hitAt, at, hitChance, fullLifeStrike, out bool twiceCritical);
-            rolled = damageRoll.CompleteCriticalMultiplier(rolled, AreaRng(player), critical, snap.CriticalDoubleDamage);
+            rolled = damageRoll.CompleteCriticalMultiplier(rolled, AreaRng(player), critical, snap.CriticalDoubleDamage, lightningLuck);
             int weaponMultiplier = snap.WeaponLocal is null ? snap.BaseSourceMultiplier
                 : CriticalMultiplierWithWeapon(snap.BaseSourceMultiplier, m, snap.WeaponLocal);
             int sourceMultiplier = snap.HasStunnedCritMultiplier
@@ -654,6 +715,26 @@ public static partial class Game
             if (isSplashVictim) more *= splashScale;
             if (state.CleaveAttack) more *= VaalCleaveExecutionerLowLifeMore(player, m, at);
             if (more != 1) damage = (int)Math.Floor(damage * Math.Max(0, more));
+            if (monsterBlocked)
+            {
+                bool flinched = false;
+                if (!overlay.RemoveStunAndKnockback && damage > 0)
+                {
+                    var blockedStun = OwnerStun(player, gem.Effect, m, damage, mitigated, snap.IsMeleeSkill, state.Spell, critical,
+                        playerStats, skillStats, localStunReduction: overlay.OffHandWeapon ? 0 : null, weaponClass: snap.SweepWeaponClass);
+                    long thresholdReduction = overlay.ExtraStunThresholdReduction;
+                    if (state.Retaliation)
+                        thresholdReduction -= (long)playerStats.GetValueOrDefault(global::Stat.RetaliationSkillStunThresholdPlusPct)
+                            + skillStats.GetValueOrDefault(global::Stat.RetaliationSkillStunThresholdPlusPct);
+                    if (thresholdReduction != 0)
+                        blockedStun = blockedStun with
+                        {
+                            ThresholdReductionPct = ActorScale.Saturate(blockedStun.ThresholdReductionPct + thresholdReduction),
+                        };
+                    flinched = TryBlockedMonsterFlinchLocked(player, id, m, blockedStun, at, AreaRng(player));
+                }
+                return new(null, 0, 0, false, null, null, null, "", "", default, null, StopLoop: false, BlockedFlinched: flinched);
+            }
             int chaosDamage = MonsterHitChaosDamage(m, mitigated, state.Spell, at, damage, takenRules);
             if (overlay.FlickerCuts is { } flickerCuts)
             {
@@ -696,6 +777,7 @@ public static partial class Game
                 BifurcatedCriticalMultiplier(ActorScale.Saturate((long)sourceMultiplier + LifeCriticalMultiplier(m, playerStats, skillStats)), twiceCritical),
                 critical ? snap.CriticalImpale : snap.Impale, more);
             damage = impaleResult.Damage;
+            ulong impaleToken = impaleResult.Applied ? m.Impale.LastStoredToken : 0;
             if (impaleResult.Applied && state.OwnerContact) player.RecentEvents.Record("impaled", at);
 
             StunHit stun;
@@ -750,6 +832,8 @@ public static partial class Game
             if (state.ShatterFrozen && !isSplashVictim) cull = cull with { ShatterFrozen = true };
             if (state.CleaveAttack && VaalCleaveExecutionerCullingActive(player, at) && !cull.CannotKill)
                 cull = cull with { Threshold = Math.Max(cull.Threshold, 10) };
+            if (state.OwnerContact)
+                cull = StunCullsLocked(ref stun, cull, m, playerStats, skillStats, at, AreaRng(player));
             var applied = ApplyMonsterHitCoreLocked(player, m, damage, rampageSource, rampagePlayer, allyAt: state.ProxyActor?.At,
                 cull: cull, cullPlayer: playerStats, chaosDamage: chaosDamage,
                 ignoresProximityShield: snap.IgnoresProximityShield,
@@ -764,6 +848,8 @@ public static partial class Game
             if (applied is not null)
             {
                 if (snap.BloodDebuff is not null) ApplyBloodSpellLocked(player.Area, id, m, snap.BloodDebuff, at);
+                if (!isSplashVictim && PendingMeleeSplashes.TryGetValue(state, out var pendingSplash))
+                    ExpandMeleeSplashLocked(state, id, m, at, pendingSplash.Settings);
                 if (state.ElementalHitStruck is not null && victim < state.ElementalHitContacts)
                 {
                     int splashRadius = state.SkillStat(global::Stat.ElementalHitAreaOfEffectPlus100PctFinalVsEnemyWithAssociatedAilment) != 0
@@ -870,7 +956,7 @@ public static partial class Game
                     weaponWitherChance: snap.WeaponWitherChance, extraShockChance: overlay.ExtraShockChance, cascadeBurst: overlay.CascadeBurst,
                     meleeSplashHit: isSplashVictim,
                     decay: overlay.DecayMore == 1 ? default : new(DecayActor.Player, More: overlay.DecayMore),
-                    meleeStrike: snap.IsStrikeSkill,
+                    meleeStrike: snap.IsStrikeSkill && !isSplashVictim,
                     weaponAllDamageChills: MasteryMechanics.WeaponAllDamageCanChill(playerStats, skillStats, state.Spell, snap.SweepWeaponClass, snap.WeaponLocal));
                 if (state.OwnerContact)
                     MasteryMechanics.OnHitChargeBuffsLocked(player, playerStats, skillStats, m, state.Spell, !state.Spell, at, AreaRng(player));
@@ -901,7 +987,7 @@ public static partial class Game
                     && BleedOnHitLocked(player, id, m, profile.Bleed, critical, at,
                         BleedReflected(playerStats), playerOwned: state.OwnerContact, playerStats: playerStats,
                         skillStats: skillStats, cursedBeforeHit: preCursed, physicalHit: physicalBleedHit,
-                        attackHit: true, exerted: snap.TotalExertWarcries > 0) is { } cut)
+                        attackHit: true, exerted: snap.TotalExertWarcries > 0, impaleToken: impaleToken) is { } cut)
                     (bled, bleedLog) = (cut, BleedingLog(id, m, critical, at));
                 if (victim == 0 && hex is not null)
                 {
@@ -924,8 +1010,9 @@ public static partial class Game
                 if (state.EffectId == "VaalCleave" && applied.Value.Life == 0)
                     VaalCleaveOnKillLocked(player, m, skillStats, playerStats);
                 bool fortifiedThisHit = !state.FortificationGranted && (state.FortificationGranted = FortificationOnHitLocked(player, m,
-                    fortificationDamage, snap.IsMeleeSkill, playerStats, snap.FortifySkill,
-                    movement: snap.IsMovementSkill));
+                    fortificationDamage, snap.IsMeleeSkill, playerStats, snap.FortifySkill, random: null,
+                    movement: snap.IsMovementSkill,
+                    extraFortifyMs: ClusterNotableMechanics.OverlordFortifyMs(playerStats, snap.SweepWeaponClass, snap.SecondSweepWeaponClass)));
                 if (fortifiedThisHit) AfterFortificationGainLocked(player, playerStats);
                 stun = stun with { FortificationDamage = fortificationDamage, Fortified = fortifiedThisHit };
                 if (!state.RageGranted) state.RageGranted = RageOnHitWithWeaponLocked(player, attack: !state.Spell,
@@ -950,13 +1037,30 @@ public static partial class Game
                     HallowOnMeleeHit(player, m, skillStats, at, playerStats);
                     ExcommunicateOnMeleeHit(player, m, skillStats, at);
                 }
-                ApplyMonsterReflectToPlayerLocked(player, id, m, taken, directDamage, critical, at, playerStats, skillStats);
+                ApplyMonsterReflectToPlayerLocked(player, id, m, taken, directDamage, critical, at, playerStats, skillStats,
+                    spell: state.Spell, secondary: state.HitPlan.Kind == SkillHitKind.Secondary);
                 if (snap.IsAttackSkill && m.Hostile && !m.Invulnerable)
-                    ReflectAttackSelfHitLocked(player, playerStats, at, skillStats, critical);
+                    ReflectAttackSelfHitLocked(player, playerStats, at, skillStats, critical, monster: m);
             }
             return new(applied, hitCode, damage, critical, resistance, ignited, bled, igniteLog, bleedLog, stun, nativeKnockback, StopLoop: false);
         }
     }
+
+    sealed class BothHandCritCache
+    {
+        public int Version;
+        public bool SweepReady;
+        public int MainUseCrit, OffUseCrit;
+        public int? MainVsBlinded, OffVsBlinded;
+        public GroundCritical MainVsGround, OffVsGround;
+        public bool ExtraReady;
+        public long CachedExtra;
+        public int ExtraMainUseCrit, ExtraOffUseCrit;
+        public int? ExtraMainVsBlinded, ExtraOffVsBlinded;
+        public GroundCritical ExtraMainVsGround, ExtraOffVsGround;
+    }
+
+    static readonly RuleTable<AreaSweepSnapshot, BothHandCritCache> BothHandCritCaches = new();
 
     static bool ResolveVictimCriticalLocked(AreaHitExecutionState state, AreaSweepSnapshot snap, uint id, SpawnedMonster m,
         double hitAt, double at, int hitChance, DualStrikeBonuses fullLifeStrike, out bool twiceCritical)
@@ -992,10 +1096,81 @@ public static partial class Game
             {
                 snap.CachedElusiveActive = elusiveNow;
                 snap.InvalidateCritCache();
+                BothHandCritCaches.Remove(snap);
             }
         }
         long targetExtraCrit = (snap.VsBleedingCritIncrease != 0 && m.Bleeds.IgnitedAt(hitAt) ? snap.VsBleedingCritIncrease : 0)
             + (snap.VsFullLifeCritIncrease != 0 && m.MaxLife > 0 && m.Life >= m.MaxLife ? snap.VsFullLifeCritIncrease : 0);
+        if (state.Hand == AttackHand.Both && state.OffCritical is int offCritical && !state.Spell)
+        {
+            var both = BothHandCritCaches.GetOrCreateValue(snap);
+            if (both.Version != snap.CritCacheVersion)
+            {
+                both.SweepReady = false;
+                both.ExtraReady = false;
+                both.Version = snap.CritCacheVersion;
+            }
+            int mainUseCrit, offUseCrit;
+            int? mainVsBlinded, offVsBlinded;
+            GroundCritical mainVsGround, offVsGround;
+            long totalCritIncrease = overlay.ExtraCriticalIncrease + targetExtraCrit;
+            if (targetExtraCrit == 0)
+            {
+                if (!both.SweepReady)
+                {
+                    both.MainUseCrit = SupportedCriticalChanceFor(player, skillId, release: false, extraIncrease: overlay.ExtraCriticalIncrease, weaponCritical: null, extraBaseCrit: snap.ExertedCritBonus);
+                    both.OffUseCrit = SupportedCriticalChanceFor(player, skillId, release: false, extraIncrease: overlay.ExtraCriticalIncrease, weaponCritical: offCritical, extraBaseCrit: snap.ExertedCritBonus);
+                    both.MainVsBlinded = SupportedCriticalChanceVsBlinded(player, skillId, release: false, null, extraIncrease: overlay.ExtraCriticalIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                    both.OffVsBlinded = SupportedCriticalChanceVsBlinded(player, skillId, release: false, offCritical, extraIncrease: overlay.ExtraCriticalIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                    both.MainVsGround = SupportedCriticalChanceVsGround(player, skillId, release: false, null, extraIncrease: overlay.ExtraCriticalIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                    both.OffVsGround = SupportedCriticalChanceVsGround(player, skillId, release: false, offCritical, extraIncrease: overlay.ExtraCriticalIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                    both.SweepReady = true;
+                }
+                (mainUseCrit, offUseCrit, mainVsBlinded, offVsBlinded, mainVsGround, offVsGround) =
+                    (both.MainUseCrit, both.OffUseCrit, both.MainVsBlinded, both.OffVsBlinded, both.MainVsGround, both.OffVsGround);
+            }
+            else if (both.ExtraReady && both.CachedExtra == targetExtraCrit)
+            {
+                (mainUseCrit, offUseCrit, mainVsBlinded, offVsBlinded, mainVsGround, offVsGround) =
+                    (both.ExtraMainUseCrit, both.ExtraOffUseCrit, both.ExtraMainVsBlinded, both.ExtraOffVsBlinded, both.ExtraMainVsGround, both.ExtraOffVsGround);
+            }
+            else
+            {
+                mainUseCrit = SupportedCriticalChanceFor(player, skillId, release: false, extraIncrease: totalCritIncrease, weaponCritical: null, extraBaseCrit: snap.ExertedCritBonus);
+                offUseCrit = SupportedCriticalChanceFor(player, skillId, release: false, extraIncrease: totalCritIncrease, weaponCritical: offCritical, extraBaseCrit: snap.ExertedCritBonus);
+                mainVsBlinded = SupportedCriticalChanceVsBlinded(player, skillId, release: false, null, extraIncrease: totalCritIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                offVsBlinded = SupportedCriticalChanceVsBlinded(player, skillId, release: false, offCritical, extraIncrease: totalCritIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                mainVsGround = SupportedCriticalChanceVsGround(player, skillId, release: false, null, extraIncrease: totalCritIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                offVsGround = SupportedCriticalChanceVsGround(player, skillId, release: false, offCritical, extraIncrease: totalCritIncrease, extraBaseCrit: snap.ExertedCritBonus);
+                both.CachedExtra = targetExtraCrit;
+                both.ExtraMainUseCrit = mainUseCrit;
+                both.ExtraOffUseCrit = offUseCrit;
+                both.ExtraMainVsBlinded = mainVsBlinded;
+                both.ExtraOffVsBlinded = offVsBlinded;
+                both.ExtraMainVsGround = mainVsGround;
+                both.ExtraOffVsGround = offVsGround;
+                both.ExtraReady = true;
+            }
+            bool forcedCrit = overlay.ForceCritical || state.ShatteringCritical;
+            int FinalHandChance(int useCrit, int? vsBlinded, GroundCritical vsGround, IReadOnlyDictionary<uint, int>? local)
+            {
+                int chance = CriticalChanceOn(player, id, useCrit, vsBlinded, vsGround, applyTargetStateFactors: false);
+                if (state.FlurryBonus.CriticalMore != 0)
+                    chance = Math.Min(10_000, (int)(chance * state.FlurryBonus.CriticalMore));
+                if (snap.HasTargetStateCritMod)
+                    chance = TargetStateCriticalChance(player, m, chance, playerStats, skillStats, spell: false,
+                        includeFullLifeIncrease: false, at: at, targetId: id, melee: snap.IsMeleeSkill);
+                int targetChance = forcedCrit ? 10_000 : fullLifeStrike.CriticalChance(chance);
+                return WeaponCriticalChanceOverride(targetChance, local);
+            }
+            int mainChance = FinalHandChance(mainUseCrit, mainVsBlinded, mainVsGround, snap.WeaponLocal);
+            int offChance = FinalHandChance(offUseCrit, offVsBlinded, offVsGround, snap.OffHandLocal);
+            var offEffectiveAccuracy = AccuracyAgainst(player, id, hitAt, snap.OffHandAccuracy);
+            int offHitChance = AttackHitChanceAt(player, id, m, hitAt, offEffectiveAccuracy, playerStats, state.OwnerContact);
+            return RollDualWieldBothHandsCriticalStrike(player, mainChance, offChance, out twiceCritical, skillStats,
+                mainHitChance: hitChance, offHitChance: offHitChance, skillRoll: state.CriticalRoll,
+                playerStats: playerStats, forced: forcedCrit);
+        }
         int useCriticalChance;
         int? vsBlindedCrit;
         GroundCritical vsGroundCrit;
@@ -1110,6 +1285,12 @@ public static partial class Game
 
                 var outcome = ExecuteVictimHitLocked(state, victim, id, m, isSplashVictim, splashScale, sunderShockwave);
                 if (outcome.StopLoop) break;
+                if (outcome.BlockedFlinched)
+                {
+                    if (overlay.ScheduledSession is { } scheduledBlocked)
+                        scheduledBlocked.Enqueue(() => PublishMinionOutcomes(player));
+                    else await PublishMinionOutcomes(player);
+                }
                 if (outcome.Applied is not { } hit) continue;
 
                 if (!state.WildStrike || !isSplashVictim) overlay.OnHit?.Invoke(id);

@@ -94,7 +94,10 @@ public static partial class Game
         gain.Experience = (uint)Math.Clamp(gain.Experience * Math.Max(0, 100 + inc) / 100.0, 0, uint.MaxValue);
     }
 
-    public static Dictionary<uint, int> MapMonsterEffects(MapMods mods)
+    public static Dictionary<uint, int> MapMonsterEffects(MapMods mods) =>
+        MapMonsterEffects(mods, GameData.CurrentLeague());
+
+    public static Dictionary<uint, int> MapMonsterEffects(MapMods mods, LeagueRuntime? league)
     {
         var extra = mods.MonsterEffectStats();
         if (mods.Get(Stat.MapMonstersStealCharges) is > 0 and var steal)
@@ -187,10 +190,11 @@ public static partial class Game
         Gain(Stat.MapMonstersAlwaysIgnite, Stat.AllDamageCanIgnite);
         Gain(Stat.MapMonstersCannotBeTaunted, Stat.CannotBeTaunted);
         Gain(Stat.MapMonstersWitheredOnHitFor2SecondsPctChance, Stat.WitheredOnHitFor2SecondsPctChance);
-        Gain(Stat.MapMonstersAvoidElementalAilmentsPct, Stat.AvoidIgnitePct);
-        Gain(Stat.MapMonstersAvoidElementalAilmentsPct, Stat.BaseAvoidChillPct);
-        Gain(Stat.MapMonstersAvoidElementalAilmentsPct, Stat.BaseAvoidFreezePct);
-        Gain(Stat.MapMonstersAvoidElementalAilmentsPct, Stat.BaseAvoidShockPct);
+        Gain(Stat.MapMonstersAvoidElementalAilmentsPct, Stat.AvoidAllElementalStatusPct);
+        // MapMonstersAvoidIgnitePct -> AvoidIgnitePct is mapped by fx_modifiers (enemies_area) via TableMonsterPairs below.
+        Gain(Stat.MapMonstersAvoidShockPct, Stat.BaseAvoidShockPct);
+        Gain(Stat.MapMonstersAvoidFreezeAndChillPct, Stat.BaseAvoidChillPct);
+        Gain(Stat.MapMonstersAvoidFreezeAndChillPct, Stat.BaseAvoidFreezePct);
         Gain(Stat.MapMonstersAvoidPoisonBleedImpalePct, Stat.AvoidPoisonPct);
         Gain(Stat.MapMonstersAvoidPoisonBleedImpalePct, Stat.AvoidBleedPct);
         Gain(Stat.MapMonstersAvoidPoisonBleedImpalePct, Stat.AvoidImpalePct);
@@ -200,14 +204,91 @@ public static partial class Game
         // 50% chance to avoid Ailments" and Whakawairua Tuahu's "50% reduced Effect of Curses on Monsters".
         if (mods.Get(Stat.MapMonsterUnaffectedByShock) != 0)
             extra[Stat.BaseCannotBeShocked] = 1;
-        foreach (uint avoid in (ReadOnlySpan<uint>)[Stat.AvoidIgnitePct, Stat.BaseAvoidChillPct, Stat.BaseAvoidFreezePct,
-            Stat.BaseAvoidShockPct, Stat.AvoidPoisonPct, Stat.AvoidBleedPct])
+        foreach (uint avoid in (ReadOnlySpan<uint>)[Stat.AvoidAllElementalStatusPct, Stat.AvoidPoisonPct, Stat.AvoidBleedPct])
             Gain(Stat.MapMonstersAvoidAilmentsPct, avoid);
         Gain(Stat.MapMonstersCurseEffectPlusPct, Stat.CurseEffectOnSelfPlusPct);
         Gain(Stat.MapMonstersGainXFrenzyChargesEvery20Seconds, Stat.MapMonstersGainXFrenzyChargesEvery20Seconds);
         Gain(Stat.MapMonstersGainXEnduranceChargesEvery20Seconds, Stat.MapMonstersGainXEnduranceChargesEvery20Seconds);
         Gain(Stat.MapMonstersGainXPowerChargesEvery20Seconds, Stat.MapMonstersGainXPowerChargesEvery20Seconds);
+        foreach (var (map, monster, scale) in TableMonsterPairs(league))
+            if (mods.Get(map) is int value and not 0)
+                extra[monster] = ActorScale.Saturate((long)extra.GetValueOrDefault(monster)
+                    + (scale == 1 ? value : (long)Math.Round(value * scale, MidpointRounding.AwayFromZero)));
+        if (EffectRules.Enabled)
+            foreach (var grant in EffectRules.AreaGrantsFor(league))
+                if (grant.Target == "enemies_area" && mods.Get(grant.Stat) is int has and not 0)
+                    foreach (var (stat, value) in ForMonsters(BundleAt(grant.Bundle, grant.Roll + grant.RollPerPoint * has, grant.Effect + grant.EffectPerPoint * has, has), league))
+                        extra[stat] = ActorScale.Saturate((long)extra.GetValueOrDefault(stat) + value);
         return extra;
+    }
+
+    sealed record TableAreaStats(object Rows, (uint Map, uint Target, double Scale)[] Pairs);
+    static readonly TableAreaStats EmptyTableArea = new(new object(), []);
+    static TableAreaStats _tableMonsterPairs = EmptyTableArea;
+    static TableAreaStats _tablePlayerPairs = EmptyTableArea;
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<LeagueRuntime, TableAreaStats> _leagueMonsterPairs = new();
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<LeagueRuntime, TableAreaStats> _leaguePlayerPairs = new();
+
+    static (uint Map, uint Target, double Scale)[] TableMonsterPairs(LeagueRuntime? league) =>
+        TableAreaPairs(GameData.FxAreaMonsterStatsFor(league), league, ref _tableMonsterPairs, _leagueMonsterPairs, "monsters");
+
+    static (uint Map, uint Target, double Scale)[] TablePlayerPairs(LeagueRuntime? league) =>
+        TableAreaPairs(GameData.FxAreaPlayerStatsFor(league), league, ref _tablePlayerPairs, _leaguePlayerPairs, "players");
+
+    static (uint Map, uint Target, double Scale)[] TableAreaPairs(
+        IReadOnlyList<GameServer.Storage.GameDataStore.FxAreaStatRow> rows,
+        LeagueRuntime? league,
+        ref TableAreaStats slot,
+        System.Runtime.CompilerServices.ConditionalWeakTable<LeagueRuntime, TableAreaStats> leagueCache,
+        string label)
+    {
+        if (rows.Count == 0) return [];
+        bool perLeague = GameData.HasFxOverlays && league is not null;
+        var cached = perLeague && leagueCache.TryGetValue(league!, out var lCached) ? lCached : Volatile.Read(ref slot);
+        if (ReferenceEquals(cached.Rows, rows)) return cached.Pairs;
+        var pairs = new List<(uint, uint, double)>();
+        foreach (var row in rows)
+            if (double.IsFinite(row.Scale) && Stats.Key(row.Stat) is uint map && Stats.Key(row.TargetStat) is uint target)
+                pairs.Add((map, target, row.Scale));
+            else Console.WriteLine($"[rules] fx_modifiers {row.Stat}: invalid stat or scale; the area modifier is left out");
+        if (!perLeague && pairs.Count > 0)
+            Console.WriteLine($"[rules] {pairs.Count} area modifier(s) on {label} from the fx tables");
+        var built = new TableAreaStats(rows, [.. pairs]);
+        if (perLeague) leagueCache.AddOrUpdate(league!, built);
+        else Volatile.Write(ref slot, built);
+        return built.Pairs;
+    }
+
+    internal static void AddFxAreaStatsForPlayer(MapMods map, Action<uint, int> add, LeagueRuntime? league)
+    {
+        foreach (var (mapStat, playerStat, scale) in TablePlayerPairs(league))
+            if (map.Get(mapStat) is int value and not 0)
+            {
+                int amount = scale == 1
+                    ? value
+                    : ActorScale.Saturate((long)Math.Round(value * scale, MidpointRounding.AwayFromZero));
+                add(playerStat, amount);
+            }
+    }
+
+    internal static int FxAreaPlayerStat(MapMods map, uint targetStat, LeagueRuntime? league)
+    {
+        long total = 0;
+        foreach (var (mapStat, playerStat, scale) in TablePlayerPairs(league))
+            if (playerStat == targetStat && map.Get(mapStat) is int value and not 0)
+                total += scale == 1 ? value : (long)Math.Round(value * scale, MidpointRounding.AwayFromZero);
+        return ActorScale.Saturate(total);
+    }
+
+    static void AddAreaStatsForPlayer(Player player, Dictionary<uint, int> sources)
+    {
+        if (!EffectRules.Enabled) return;
+        var grants = EffectRules.AreaGrantsFor(LeagueFor(player));
+        if (grants.Count == 0 || MapModsOf(player) is not { } mods) return;
+        foreach (var grant in grants)
+            if (grant.Target == "players_area" && mods.Get(grant.Stat) is int has and not 0)
+                foreach (var (stat, value) in BundleAt(grant.Bundle, grant.Roll + grant.RollPerPoint * has, grant.Effect + grant.EffectPerPoint * has, has))
+                    sources[stat] = ActorScale.Saturate((long)sources.GetValueOrDefault(stat) + value);
     }
 
     public static IReadOnlyDictionary<uint, int> MapBossEffects(MapMods mods) => new Dictionary<uint, int>
@@ -331,34 +412,6 @@ public static partial class Game
     public static int SocketedVoidstoneMask(Player player) =>
         MapBossFights.CachedVoidstoneMask(PersonalStashOf(player), ItemsFor(player));
 
-    /// <summary>Divination Scarab of Plenty extra magic-pack card drops, scaled cleanly by Area/Player/Party IIQ,
-    /// Card Increased/More multipliers, and over-level penalty (T17/Chisel More Currency/Scarabs/Cards now apply
-    /// multiplicatively inside <see cref="ItemDrops.Roll"/> via <see cref="CategoryMultipliersFor"/>).</summary>
-    internal static IEnumerable<ItemDrops.Drop> ExtraDropsFromMap(Player player, int monsterLevel, MonsterRarity rarity, Random rng,
-        DropWeights? weights = null, string? areaId = null, int mapTier = 0, double dropPenalty = 1.0,
-        DropContext? context = null, LootModifiers? loot = null, DropCategoryMultipliers? categoryMults = null)
-    {
-        if (rarity != MonsterRarity.Magic || MapModsOf(player) is not { PacksDropCards: > 0 } mods) yield break;
-        if (weights is not null && weights.Cards <= 0) yield break;
-        var drops = DropsFor(player);
-        var map = MapRunOf(player);
-        var league = LeagueFor(player);
-        var ctx = context ?? DropContext.MapCurrency(rarity, areaId: player.Layout.Id, leagueId: league.Id, hardMode: league.HardMode);
-        string cardArea = areaId ?? AtlasKeystoneMechanics.ResolveDivinationCardArea(player, map, mods, rng);
-        int tier = mapTier > 0 ? mapTier : map?.Area.Tier ?? 0;
-        double penalty = double.IsFinite(dropPenalty) ? Math.Clamp(dropPenalty, 0.0, 1.0) : 1.0;
-        // Divination cards are not among the items a party drops more of (ClientStrings PartyModifierInfoHoverLootNoArgs).
-        double iiqScale = (loot?.MonsterQuantityFactor ?? 1.0) * league.Rules.ItemDropMultiplier;
-        var cat = categoryMults ?? DropCategoryMultipliers.Neutral;
-        double packShare = mods.PacksDropCards / (ItemDrops.PackCardBase.Value + mods.PacksDropCards);
-        double expected = Math.Clamp(SystemSettings.Default.Get("drop_card_chance_pct"), 0, 100) / 100.0
-            * ItemDrops.PackCardScale.Value * packShare * iiqScale * cat.CardIncreased * cat.CardMore * penalty * (weights?.Cards ?? 1.0);
-        int count = (int)Math.Min(Math.Floor(expected), 20) + (rng.NextDouble() < expected - Math.Floor(expected) ? 1 : 0);
-        for (int i = 0; i < count; i++)
-            if (drops.Card(rng, monsterLevel, cardArea, tier, weights, ctx) is { } packCard)
-                yield return packCard;
-    }
-
     static readonly (uint StatId, string FamilyPrefix)[] BossMasterScarabStats =
     [
         (Stat.MapBossChanceToDropNikoScarabPct, "Metadata/Items/Scarabs/ScarabSulphite"),
@@ -395,7 +448,7 @@ public static partial class Game
 
         int cardPermillage = mods.Get(Stat.MapBossChanceToDropAdditionalDivinationCardPermillage);
         if (cardPermillage > 0 && rng.Next(1000) < cardPermillage
-            && drops.Card(rng, monsterLevel, areaId, mapTier, weights) is { } card)
+            && drops.Card(rng, monsterLevel, areaId, mapTier, weights, null, MapRunOf(player)?.Area.SecondaryDivinationCardArea) is { } card)
             yield return card;
 
         int extraMapPermyriad = mods.Get(Stat.MapBossChanceToDropAdditionalMapPermillage) * 10

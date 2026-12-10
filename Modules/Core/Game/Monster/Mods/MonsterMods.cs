@@ -241,7 +241,7 @@ public static partial class Game
                 + ScorchedResistance(m, type, now)
                 + (type == DamageType.Fire ? SolarisAspectFireExposurePct(m, now) : 0)
                 + (type == DamageType.Chaos ? PoisonedChaosResistancePct(m, now) + VoidGazeChaosResistancePct(m, now) : 0)
-                + (type == DamageType.Physical ? 0 : m.SpiderWebs.Resistance(now)),
+                + (type == DamageType.Physical ? 0 : m.SpiderWebs.Resistance(now) + ActiveWitherResistances(m, now)),
             Maximum = m.Effects.MaximumResistance(type), Penetration = pen.Of(type) + (type == DamageType.Cold
                 && m.Ailments.Magnitude(MonsterElementalAilments.Kind.Chill, now) > 0 ? pen.ColdVsChilled : 0) };
     }
@@ -519,7 +519,8 @@ public static partial class Game
         var stats = CharacterPlayerStats(player);
         int Get(uint stat) => stats.GetValueOrDefault(stat);
         double rechargeAge = now - player.EnergyShield.LastRechargeStartedAt;
-        if (Get(Stat.SelfTakeNoExtraDamageFromCriticalStrikes) != 0
+        // A player who cannot be critically struck also takes no extra damage from a crit a path rolled anyway.
+        if (Get(Stat.SelfTakeNoExtraDamageFromCriticalStrikes) != 0 || Get(Stat.NeverTakeCriticalStrike) != 0
             || Get(Stat.SelfTakeNoExtraDamageFromCriticalStrikesIfEnergyShieldRechargeStartedRecently) != 0
                 && rechargeAge >= 0 && rechargeAge < RecentEvents.WindowSeconds
             || Get(Stat.SelfTakeNoExtraDamageFromCriticalStrikesIfHaveBeenCritRecently) != 0
@@ -528,8 +529,14 @@ public static partial class Game
             && ElusiveFactor(player) > 0)
             return 100;
         int reduction = SelfCriticalReduction(Get);
-        return attacker is not null && Get(Stat.ExtraDamageTakenFromCritPlusPctFromPoisonedEnemy) is int modifier and not 0
-            && attacker.Poisons.Stacks(now) > 0 ? ActorScale.Saturate((long)reduction - modifier) : reduction;
+        if (attacker is null) return reduction;
+        long extra = 0;
+        if (Get(Stat.ExtraDamageTakenFromCritPlusPctFromPoisonedEnemy) is int poisoned and not 0
+            && attacker.Poisons.Stacks(now) > 0) extra += poisoned;
+        // Curse Mastery: "You take 40% reduced Extra Damage from Critical Strikes by Cursed Enemies".
+        if (Get(Stat.ExtraDamageTakenFromCritPlusPctFromCursedEnemy) is int cursed and not 0
+            && attacker.HasCurses && attacker.Curses.HasActive(now)) extra += cursed;
+        return extra != 0 ? ActorScale.Saturate(reduction - extra) : reduction;
     }
 
     public static int SelfCriticalReduction(Func<uint, int> get) =>
@@ -598,7 +605,11 @@ public static partial class Game
     /// <summary>A contact's hit unless blocked or evaded; rejected contacts have no life or on-hit mutation.
     /// The caller holds the area's frame.</summary>
     public static MonsterHit? HitUnlessBlockedLocked(Player player, SpawnedMonster m, int damage) =>
-        damage is Blocked or Evaded ? null : ApplyMonsterHitLocked(player, m, damage);
+        HitUnlessBlockedLocked(player, m, damage, playerSource: true);
+
+    static MonsterHit? HitUnlessBlockedLocked(Player player, SpawnedMonster m, int damage, bool playerSource) =>
+        damage is Blocked or Evaded ? null : ApplyMonsterHitCoreLocked(player, m, damage, null, null, null,
+            default, null, 0, playerSource: playerSource);
 
     internal readonly record struct TargetCriticalBonuses(long FullLife, long Unique, long Taunted, long Bleeding,
         bool FixedMultiplier = false)
@@ -666,9 +677,12 @@ public static partial class Game
 
     /// <summary>One burn tick on a monster (Righteous Fire, fire damage over time), less <see cref="MonsterDotTaken"/>.</summary>
     public static (int Damage, double Carry) MonsterBurn(SpawnedMonster m, DamageOverTime burn, double seconds,
-        double now = double.NaN) =>
+        double now = double.NaN) => MonsterBurn(m, burn, seconds, now, m.Burn);
+
+    static (int Damage, double Carry) MonsterBurn(SpawnedMonster m, DamageOverTime burn, double seconds,
+        double now, double carry) =>
         (burn with { DamagePerSecond = burn.DamagePerSecond * MonsterDotTakenOver(m, burn.Type, now - seconds, now, now) })
-            .Tick(seconds, m.Burn);
+            .Tick(seconds, carry);
 
     static double MonsterDotTakenOver(SpawnedMonster monster, DamageType type, double from, double until, double sample) =>
         from < until && MaimDotTaken.TryGetValue(monster, out var maim) && maim.Overlaps(from, until)
@@ -705,7 +719,7 @@ public static partial class Game
         // Pride is a separate more multiplier; Flesh and Stone's Blood Stance affects hits only.
         if (type == DamageType.Physical)
             factor *= 1 + Math.Max(0, PhysicalEnemyAuraTaken(m, now, hit: false).Pride) / 100.0;
-        return factor;
+        return factor * Math.Max(0, 1 + m.Effects[Stat.BlightMonstersDamageTakenFromPlayerSourcesPlusPctFinal] / 100d);
     }
 
     // Monsters with life regeneration regain life in the area's frame (MonsterRegeneration).
@@ -818,15 +832,24 @@ public static partial class Game
 
     static readonly RuleTable<SpawnedMonster, LeechRecoveryState> MonsterLifeLeeches = new();
 
+    static readonly string[] s_monsterLeechAmountInputs = ["damage", "any_pm", "phys_atk", "phys_atk_pm", "phys", "phys_pm", "ele", "ele_pm"];
+
     static void LeechFromMonsterHit(SpawnedMonster monster, double now, long damage, long physicalAttackDamage = 0,
         double physical = 0, double elemental = 0)
     {
         if (damage <= 0 || Enervated(monster, now) || monster.Dead || monster.Life == 0 || monster.Life >= monster.MaxLife) return;
         var effects = monster.Effects;
-        double amount = damage * (Math.Max(0, effects[Stat.LifeLeechFromAnyDamagePermyriad]) / 10_000d)
-            + Math.Max(0, physicalAttackDamage) * Math.Max(0, effects[Stat.LifeLeechFromPhysicalAttackDamagePermyriad]) / 10_000d
-            + Math.Max(0, physical) * Math.Max(0, effects[Stat.BaseLifeLeechFromPhysicalDamagePermyriad]) / 10_000d
-            + Math.Max(0, elemental) * Math.Max(0, effects[Stat.BaseLifeLeechFromElementalDamagePermyriad]) / 10_000d;
+        int anyPm = effects[Stat.LifeLeechFromAnyDamagePermyriad];
+        int physAtkPm = effects[Stat.LifeLeechFromPhysicalAttackDamagePermyriad];
+        int physPm = effects[Stat.BaseLifeLeechFromPhysicalDamagePermyriad];
+        int elePm = effects[Stat.BaseLifeLeechFromElementalDamagePermyriad];
+        double amount = damage * (Math.Max(0, anyPm) / 10_000d)
+            + Math.Max(0, physicalAttackDamage) * Math.Max(0, physAtkPm) / 10_000d
+            + Math.Max(0, physical) * Math.Max(0, physPm) / 10_000d
+            + Math.Max(0, elemental) * Math.Max(0, elePm) / 10_000d;
+        if (Quantities.HasOverrides)
+            amount = Quantities.OfDouble("monster_leech_amount", amount, s_monsterLeechAmountInputs,
+                [damage, anyPm, physicalAttackDamage, physAtkPm, physical, physPm, elemental, elePm]);
         if (amount > 0) GrantMonsterLifeLeech(monster, now, amount);
     }
 
@@ -891,7 +914,8 @@ public static partial class Game
         }
         double recovery = 0, periodicRecovery = 0;
         if (seconds > 0 && (perSecond > 0 || periodic > 0 || rejuvenation is not null)
-            && (!m.HasCurses || !m.Curses.PreventsRegeneration(now)))
+            && (!m.HasCurses || !m.Curses.PreventsRegeneration(now))
+            && !MonsterCannotRegenLifeFromPoison(m, now))
         {
             double from = now - seconds;
             FrostBombDebuffs.TryGetValue(m, out var frostBomb);
@@ -901,7 +925,7 @@ public static partial class Game
                 frostBomb = null;
             }
             double blightReduction = 1 - BlightRegenerationFactor(m, from, now);
-            int nearbyPct = nearbyRegeneration?.Invoke(m) ?? 0;
+            int nearbyPct = DarkReaperRegenerationTaken(m, nearbyRegeneration?.Invoke(m) ?? 0);
             if (perSecond > 0)
                 recovery = perSecond * Integrate(static (first, last) => Math.Max(0, last - first));
             if (rejuvenation is { } pulse)

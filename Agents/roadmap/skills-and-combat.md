@@ -131,7 +131,7 @@ The issue #75 native matrices were run on the source LocalExile revisions, not r
     `CooldownGroup`), `monster-contacts` v9 clip events, `EmptyAction*` combos (`MonsterCombos`), and `.ot`
     `StateMachine` visibility/state plumbing (`MonsterStateMachine`, `object_type_state_meta`) are implemented with
     automated coverage; live real-client verification and remaining unmapped projectile/combo families stay open.
-  - Player stun: substituted thresholds, remaining conditional defences and monster-specific modifiers.
+  - Player stun: verify substituted thresholds, conditional avoidance and monster stun modifiers live.
   - Verify the missing-Energy-Shield Armour Mastery against incoming physical hits in the supported client.
   - Criticals: other conditional more chance, guaranteed-critical effects, off-hand chance/multiplier publication and
     execution, critical modifiers active while Focused, and curse lifecycles. The off-hand range/timing publication has no critical fields: do not infer
@@ -176,7 +176,7 @@ The issue #75 native matrices were run on the source LocalExile revisions, not r
   Validate the [modular Behemoth candidate](../docs/game/behemoth.md) natively; other Vaal executors and official
   distribution/capacity parity remain open.
   Check Vaal Sweep push reach, Vaal Lightning Warp timing and Warchief's slam coverage with the client.
-  Verify the ascended Dominance Sunder stages, Absolution's emergence and the official sentinel AI cadence.
+  Verify Absolution's emergence radius and the official sentinel AI cadence.
 
 ### Death screen variants
 

@@ -945,7 +945,9 @@ Live 2026-10-17: Hungry Corpses walk up, swing (animated) and lower the player's
   A bond, mark or souls effect is not an attack: the client links its action to a second entity the server never
   names. Dominus' first effect, `DominusChillingBond`, used as his swing crashed the client at `0x1401297ca` a frame
   after his first action: `0x141a2bbb0` looked up entity 0 and `0x141a2c120` linked the effect to the null result
-  (live 2026-11-05). `MavenNucleus.CombatEffect` skips them; Dominus swings `DominusLightningSlam`.
+  (live 2026-11-05). `MavenNucleus.CombatEffect` skips them; Dominus swings `DominusLightningSlam`. As his summon
+  (the generic AI's first granted effect) it raised a `ChillingBondTotem` whose own bond cast crashed the client at
+  the same address (#1952): `MonsterTotemOf` raises no `DominusChillingBond` totem.
   FireShield reads the action's target Life component at contact (`0x141d33500`); its monster self-cast points to
   the caster. Doedre's Screech likewise reads the target's height (`0x1414469a0`), using the caster as the target
   for the campaign's caster-centred version.
@@ -3448,10 +3450,13 @@ BuffDefinitions row 1873 is `trauma`, with a countdown and stack count. The nati
   player, and monsters around burn to death.
 - **`/god`** toggles 1000% increased attack and cast speed, 200% increased area of effect
   (`base_skill_area_of_effect_+%`), life and mana regeneration (below), +10 000
-  maximum life and +1000 to each attribute (`GodStats`, `PoolsFor`); `/set_aoe <percent> | off` sets the character's
-  increased area of effect in place of it (a burning Righteous Fire is lit again with the new radius); `RunPlayerTick` applies the regeneration. Life
-  regenerates 100% of maximum life per second (`life_regeneration_rate_per_minute_%` 6000), not a flat 10 000: Righteous
-  Fire burns 90% per second, which outran a flat 10 000 once passives raised life above 11 111.
+  maximum life and +1000 to each attribute (`GodStats`, `PoolsFor`), and takes no damage and loses no life or
+  energy shield to enemies or the area (`Player.Immune`, so it cannot die; its skill costs, life costs and
+  Bladefall, still apply);
+  `/set_aoe <percent> | off` sets the character's increased area of effect in place of it (a burning Righteous Fire is
+  lit again with the new radius); `RunPlayerTick` applies the regeneration. Life regenerates 100% of maximum life per
+  second (`life_regeneration_rate_per_minute_%` 6000), not a flat 10 000: Righteous Fire burns 90% per second,
+  which outran a flat 10 000 once passives raised life above 11 111.
 - **Resistances** (`CharacterStats`, `DamageModel`): the passives' `base_resist_all_elements_%` and
   `base_fire/cold/lightning/chaos_damage_resistance_%` are summed from the character's 0% base into `Pools`; the client
   applies the two permanent Kitava quest penalties itself, and the Gateway mirrors them from the same flags

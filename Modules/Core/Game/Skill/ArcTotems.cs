@@ -230,15 +230,19 @@ public static partial class Game
             {
                 ArcaneSurgeOnSpellHitLocked(player, ownerStats, m);
                 LeechFromTotemHitLocked(player, m, damage, now, ownerStats);
+                var totemTaken = MonsterTakenComponents(m, mitigated, spell: true, now, takenRules);
+                GrantTotemSelfLeechLocked(player, FindTotemById(player, emitter), m, totemTaken, damage, lifeBefore, crit,
+                    HitLeechSources(caster, attack: false, skill.Stats, null, melee: false), now);
             }
             if (mine) LeechPlacedMineHitLocked(player, m, mitigated, spell: true, damage, now, caster, id, takenRules);
             if (!m.Dead && damage > 0)
             {
                 AilmentsOnHitLocked(player, id, m, mitigated, true, crit, criticalMultiplier, caster, skill.Stats, now, AreaRng(player),
-                    sourceEffect: skill.Effect, sourceSkill: skillId, blind: blind, hitOrigin: from, attackerSize: bodySize,
+                    attackGains: default, sourceEffect: skill.Effect, sourceSkill: skillId, blind: blind, hitOrigin: from, attackerSize: bodySize,
                     attackerHasReversedStat: false, playerHit: false, poison: RepeatAilment(poison, more),
                     decay: new(totem ? DecayActor.Totem : mine ? DecayActor.Mine : DecayActor.Trap,
-                        totem ? emitter : 0, More: more));
+                        totem ? emitter : 0, More: more),
+                    who: totem ? CombatActors.Totem : mine ? CombatActors.Mine : CombatActors.Trap);
                 if ((crit ? ignite.CriticalMax : ignite.Max) > 0)
                     foreach (var packet in IgniteOnHitLocked(player, id, m, RepeatAilment(ignite, more), crit, now, playerIgnite: false) ?? [])
                         session.World(id, packet);

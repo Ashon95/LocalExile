@@ -17,6 +17,11 @@ Part of [Status](../Status.md); what to build next in this area is in
   (red) or friendly, that chases the player when near (its attack aimed at the player, 0x1ab, client pathing).
   Code: `MonsterObject`, `MonsterCatalog.cs`, Gateway.
   Docs: [10](../docs/protocol/10-chat-and-commands.md) §5.
+- A client mod's appended MonsterVarieties row (a re-skin) can be spawned: a server mod reads its row and HASH16 from
+  `ContentRowMap` and registers a copy of the stock variety whose `TimingFrom` borrows the stock timing (hits, emerge,
+  contacts, melee clocks, stances; not boss or quest roles). Verified live 2026-12-10 with LECE's checker-corpse
+  example. Code: `ContentRowMap.cs`, `MonsterCatalog.TimingId`, Gateway.
+  Docs: [modding](../docs/dev/modding.md).
 - Monster packs in areas: on entry the area fills with its MonsterPacks at the area level (The Coast: crab and Drowned
   packs, some magic, at least 2 with a rare; cannibal packs at the bonfires) and the unique boss at the camp's
   `mapboss` point with its boss pack (Fire Fury beside the campfire, verified live 2026-10-18);
@@ -199,12 +204,17 @@ Part of [Status](../Status.md); what to build next in this area is in
   The client's side of Sirus (his action classes and the rows that pick his art) is in
   [game/sirus-client](../docs/game/sirus-client.md).
 - Dominus (Upper Sceptre of God): both forms fight to the end without a client crash (live 2026-11-05).
-  He swings `DominusLightningSlam` (bond, mark and souls effects are skipped); a far boss is created asleep and
-  woken when the player comes near. Code: `MavenNucleus.CombatEffect`, `SpawnMonster`.
+  He swings `DominusLightningSlam` (bond, mark and souls effects are skipped, and his Chilling Bond raises no
+  generic totem: #1952); a far boss is created asleep and woken when the player comes near. Code:
+  `MavenNucleus.CombatEffect`, `MonsterTotemOf`, `SpawnMonster`.
+  Blood Rain's Corrupted Blood clears on flask cleanse and respects the resulting protection window.
   Docs: [11](../docs/protocol/11-skills.md) §6.
 
 ## Partly working
 
+- Map boss scaling covers multi-phase and barless bosses without double-dipping, plus T17 and Uber tier curves.
+  Hostile monsters apply Monster.ot ailment penalties, 75% PDR cap, 2000%/min ES recharge, and phys-to-ele scaling.
+  Minion attacks always hit, use ailment thresholds, keep +30% crit DoT multi, and carry across combat areas.
 - League encounters: each area rolls every CoreLeagues mechanic at its WorldAreaLeagueChances chance as the client does
   (the HardMode rows in Ruthless, flagged in 0x1d), and modules place theirs after the packs.
   Anarchy: wild Rogue Exiles (5% in campaign and map areas), unique, with their
@@ -223,6 +233,22 @@ Part of [Status](../Status.md); what to build next in this area is in
   Docs: [league encounters](../docs/game/league-encounters.md).
 - Bestiary: maps use their mission and Bestiary Atlas rules, including Bestial Rage on spawned beasts.
 - Abyss: pit, crack arms, wave, reward chest per instance. [Docs](../docs/game/league-encounters.md)
+  3.29: Abyss is the only source of Abyss Jewels and Stygian Vises (not checked in the client).
+  3.29: level 78+ final pits can open the Depths unaided (10% ESTIMATED), adding the Consort or a Crystal Spire.
+  The reward platform stands at the ground's height one cell behind the pit and fills it (robot-checked).
+  The Trove's items appear 10 frames after its open starts, one per frame, as retail's (robot-checked).
+  Abyss monsters climb out of the ground (Emerge) and wait for their clip before acting (robot-checked).
+  The reward chest and item bias follow the pit's Lich (Trove kind; bias 75% ESTIMATED; robot-checked).
+  3.29.2: elite Abyss monsters give 50% more experience and item quantity (amounts ESTIMATED; robot-checked).
+  Pit and crack minimap icons (row names, ESTIMATE; checked in the client); a pit that opened the Depths is Inactive.
+  Ulaman and Amanamu have +25% life; three Lightless chests appear in the room behind the arena (checked).
+  Each Lightless chest adds its type's bonus: a unique of its category, or Divine/Annulment (ESTIMATED; checked).
+  Ulaman's Depths: the Consort of the Depths drops 2-3 Abyss jewels (rarity ESTIMATED; robot-checked).
+  Amanamu's three Crystal Spires beam each other every 6 s (no immunity phase; timing ESTIMATED; checked).
+  Zorath: four different Eyes in the Map Device open The Lightless Hollow (checked in the client).
+  Eyes drop from Ulaman and Amanamu (20%); the Eye of the Inevitable has no source until Kurgal spawns.
+  Zorath is immune for 15 s at half life; drops one unique plus Crystalfall Support 10% (ESTIMATED; checked).
+  Historic Abyss jewels and Reclaimed Malevolence carry their mod (checked); their conquered passives are not applied.
 - Mercenaries & Luminary: Act 3+ campaign and map encounters (`0xa1`/`0xa2`, `0x7b` `0x60`/`0x61`, `0x010c`),
   Take Item/Rucksack, Rematch Warrants, temporary recruits, persistent 3-slot permanent roster (`Mercenary1..3`),
   full `CanMercenaryEquipItem` validation, companion owned-skills/weapon-scaled AI/auras/taunt/recoup/death/revive,
@@ -255,14 +281,18 @@ Part of [Status](../Status.md); what to build next in this area is in
   its strongest no-cooldown attack (Smite included) and uses cooldown set-up skills when ready. Cyclone is not in its kit.
   Its strikes release their follow-ups (Frost Blades, Lightning Strike, Molten Strike, Wild Strike, Elemental Hit),
   its projectiles fly at their row's speed, Frost Bomb is a pulsing crystal and spells are cast in place; its other
-  spells use the generic area and projectile shapes. Verified live on 3.29.3d.
+  spells use the generic area and projectile shapes. Companion auras apply gear aura area, per-aura effect, pool
+  bonuses (defences, resistances, speed, crit), and clear Blasphemy hexes when enemies leave range. Verified live on
+  3.29.3d.
   Docs: [league encounters](../docs/game/league-encounters.md).
 - Ritual: maps and Act 2 campaign altars, waves, Tribute, Favour window, Vessels, Scarabs, Atlas, and Omens.
   Docs: [league encounters](../docs/game/league-encounters.md).
 - Forbidden Sanctum: Foyer (Relic Altar and Locker, slot unlocks by league flag), 4 floors with airlocks and the
   Sanctum Map, Lycia (two halves, transformation) and Beyond, the final reward room (Gilded Font), Resolve/Inspiration/
   Aegis, fountains, Merchant, Offer (now/floor/Sanctum)/Pact windows, every Boon/Affliction/Pact
-  (`SanctumPersistentEffects`), and room hazards (server-run approximations of the `.arm` hazards). Not yet: retail
+  (`SanctumPersistentEffects`), and room hazards (server-run approximations of the `.arm` hazards). Unique Relic rules
+  (Resolve = 1, no Inspiration, no Resolve recovery/defences, no Boons, hidden rooms, level restriction) apply via a
+  cached catalog lookup. Not yet: retail
   numbers for Arcane Aegis, Musty Wine's duration and Lycia's phase timings, which the client data does not give.
 - Population follows local gates and waits for walkability; isolated pockets stay empty and cleared saves stay cleared.
 
@@ -414,9 +444,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   estimate no longer moves either King form: it changed only the server cell without a packet, so a strafe settle near
   a melee player was reverted and the model snapped back to the ramp start. Some backward dashes still settle with
   20-41-cell corrections when the client cuts its move clip; the measured table is in PR #425.
-  Not yet: blood/caustic ground objects, the Ritual imprisonment/maim movement rule, the phase-trigger confirmation,
-  ground hazards, monster energy shield, Shadow Surge/Mystic Miasma damage over time, corpse items, the Unlight
-  Altar/Bloodline and the remaining native animation captures.
+  The maze return portal requires interaction. Rituals apply movement penalties and create blood and swamp ground
+  hazards. Shadow Effigies pulse Shadow Surge and treant effigies emit Mystic Miasma.
+  The exact phase triggers, monster Energy Shield, and remaining native animations need more capture evidence.
   Code: `Modules/Core/Game/Monster/KingInMists.cs`, `ItemDrops.KingInMists`, `MapDevice`.
   Docs: [king-in-the-mists](../docs/game/king-in-the-mists.md).
 - Inherited Life corpse eligibility and sinking flags flow from object-types manifest v4 through `MonsterCatalog`

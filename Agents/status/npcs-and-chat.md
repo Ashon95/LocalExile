@@ -99,6 +99,10 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Partly working
 
+- Mods can make an NPC speak a voice line by `NPCTextAudio` Id with `VoiceLines.Play` (S→C 0x1c7), including new lines a
+  client mod adds with LocalExile-ClientExtender `voiceLines` (row from the server's
+  `Client/Mods/.merged-cache/content-row-map.json`; wrong for a client with other client mods).
+  See [modding](../docs/dev/modding.md#hooks).
 - Public party noticeboard (`0xac`/`0xa2` → `0xad`/`0xa9`) and noticeboard joins (`0x95`) are built (not checked live).
 - Guilds (`0x0140`–`0x014f`, `0x0146`–`0x014c`, `&` chat, shared stash & `0x00cc` reorder): offline verified.
 - PvP queue bar (`0x118`/`0x119`, `0x11a`/`0x18d`) and duel triggers (`0x155`/`0x156`) in `Modules/Core/Player/Social`
@@ -138,6 +142,10 @@ Part of [Status](../Status.md); what to build next in this area is in
   Acceptance pays the cached outputs atomically, refuses a full inventory and preserves ingredients on save failure.
   Exact affix prices and special league/unique recipes remain partial; real-client recipe verification is pending.
   See [vendor recipes](../docs/protocol/24-vendor-recipes.md) for supported cases and explicit limitations.
+  An influenced rare set pays Exalted Orbs.
+  The flask chain stops at Sanctified.
+  The five-matching-bases recipe refuses corrupted inputs (not checked live).
+  60 Breach rings give an unidentified Grasping Mail with 1-3 Breachlord modifiers (not checked live).
   Live visibility verification pending; see protocol/17-npcs.md.
 - Captured gem grouping is restored; uncaptured classes/vendors use documented ordering, and Kirac refresh UI remains open.
 - Campaign lore interactables (`Metadata/NPC/Info/*` from rooms and tiles, including Letters of Exile, Weathered

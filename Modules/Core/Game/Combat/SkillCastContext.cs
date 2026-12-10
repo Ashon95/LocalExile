@@ -22,6 +22,7 @@ public static partial class Game
         public long PrepaidRawExtra { get; init; }
         public long BaseChaos { get; init; }
         public int ScaledBlastChaos { get; init; }
+        public DamagePacket? BaseExtra { get; init; }
 
         // Area, hand & melee shape overlays
         public bool? Melee { get; init; }
@@ -148,6 +149,7 @@ public static partial class Game
         public double DualWieldMore { get; init; } = 1;
         public int SweepMultiplier { get; init; }
         public AttackAccuracyProfile Accuracy { get; init; }
+        public AttackAccuracyProfile OffHandAccuracy { get; init; }
         public LeechSources? Leech { get; init; }
         public bool WeaponAttack { get; init; }
         public bool ClawAttack { get; init; }
@@ -208,10 +210,13 @@ public static partial class Game
         public GroundCritical CachedExtraCritVsGround { get; set; }
         public long CachedTargetExtraCrit { get; set; }
 
+        public int CritCacheVersion { get; private set; }
+
         public void InvalidateCritCache()
         {
             SweepCritReady = false;
             ExtraCritCached = false;
+            CritCacheVersion++;
         }
     }
 

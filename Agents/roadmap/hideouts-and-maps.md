@@ -58,6 +58,7 @@ bench.
 
 - **Known:** the monolith, rewards, scarabs, Atlas passives and the Domain of Timeless Conflict are built
   ([Legion](../docs/game/legion.md)); only scarab inputs, breakouts and reward drops have native verification.
+  The Enshrouding Crystals drop from the Generals in maps (no Domain roll); the 3% General gem chance is ESTIMATED.
 - **Start:** the Crystals of Permutation (Enshrouded items, the `LegionCocoonCrystal` window); faction-vs-faction fighting;
   tuning of the GUESS numbers (count, chest, rank, reward, Domain); live checks in the client.
 - **Done when:** the monoliths, scarabs, Domain and crystals match the real client.
@@ -82,7 +83,7 @@ bench.
 - **Start:** live-verify custom decoration placement/reclaim/reset (`0x59`/`0x5a`/`0x5d`/`0x5e`), `/save_hideout`,
   music box (`0x255`), Item Display Case (`0x67`/`0x68`) and Horticrafting `0xf9`, plus default non-station doodads;
   maps: retail calibration of Resplendent Tempest placement/decay and Wildwood Wisp selection/scaling;
-  retail calibration for Ultimatum density, hazard placement, boss contacts and reward weights;
+  retail calibration for Ultimatum density, hazard placement, remaining boss contacts and reward weights;
   retail temple door-bit mapping and the existing temple/board engines,
   and retail calibration of Essence enhancement scaling (#505);
   Bestiary follow-up: the recipes' two unlock groups (BestiaryRecipes `Achievements`), exact red-beast weights and

@@ -125,7 +125,15 @@ public static partial class Game
         ushort skillId, (ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem,
         (int X, int Y) aim, int action, int recoveryGeneration, CooldownUseTicket? ticket, SkillCriticalRoll criticalRoll,
         ushort sequence = 0, double? swingAt = null, bool cryExerted = false, int seals = 0, double reoccurrenceMore = 1,
-        int? rallyingDamage = null)
+        int? rallyingDamage = null) =>
+        ScheduleGemProjectile(player, skillId, gem, aim, action, recoveryGeneration, ticket, criticalRoll,
+            sequence, swingAt, cryExerted, seals, reoccurrenceMore, rallyingDamage, 0);
+
+    public static Task ScheduleGemProjectile(Player player,
+        ushort skillId, (ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem,
+        (int X, int Y) aim, int action, int recoveryGeneration, CooldownUseTicket? ticket, SkillCriticalRoll criticalRoll,
+        ushort sequence, double? swingAt, bool cryExerted, int seals, double reoccurrenceMore,
+        int? rallyingDamage, int reoccurrenceBonusPerStep)
     {
         var session = ProjectilesFor(player);
         session.Advance();
@@ -364,7 +372,8 @@ public static partial class Game
             bool firstRelease = release == 0;
             int ordinal = Math.Max(0, release - seals);
             int left = repeats - ordinal;
-            double more = (release > 0 && release <= seals ? reoccurrenceMore : 1) * (payment?.PactDamageMore ?? 1);
+            double more = UnleashReoccurrenceMore(reoccurrenceMore, release, seals, reoccurrenceBonusPerStep)
+                * (payment?.PactDamageMore ?? 1);
             double releaseMore = (beidat?.More ?? 1) * (attack ? RangedRepeatDamageMore(player, ordinal, repeats) : 1);
             double castOffset = ordinal + Math.Min(release, seals) * .1;
             // A new action ends remaining attack repeats. The paid first release can survive a Move.
@@ -624,6 +633,10 @@ public static partial class Game
             : ProjectileSpeed.CellsPerSecond(baseSpeed, Player, ProjectileSkillSpeed, speedOverride);
         bool forbiddenRite = GatewayProjectileSkillProfiles.IsForbiddenRite(SkillsFor(player).EffectId(gem.Effect));
         if (forbiddenRite) speed *= Math.Max(.01, 1 + Get(Stat.ForbiddenRiteProjectileSpeedPlusPct) / 100d);
+        bool frostbolt = effect is "FrostBolt" or "FrostBoltAltX" or "FrostBoltAltY" or "FrostBoltRoyale";
+        int frostboltSpeedFinal = frostbolt ? Get(Stat.FrostboltProjectileSpeedPlusPctFinal) : 0;
+        if (frostboltSpeedFinal != 0 && ProjectileSpeed.SpeedOverride(speedOverride) is null)
+            speed *= ProjectileSpeed.FrostboltFinalMultiplier(frostboltSpeedFinal);
         if (!double.IsFinite(speed) || speed <= 0)
             throw new InvalidOperationException("Projectile release requires a finite positive speed.");
         var profile = definition.Parameters.Resolve(Get, speed, ArrowsFor(player, gem.Effect));
@@ -702,11 +715,11 @@ public static partial class Game
         int exertedBaseCrit = spell ? 0 : ActorScale.Saturate((long)ExertedAttackBonusCritPermyriad(totalExertWarcries, playerStats, own)
             + criticalRoll.AmbushBaseCrit);
         long exertedAccuracyIncrease = spell ? 0 : ExertedAttackAccuracyIncrease(totalExertWarcries, playerStats, own);
-        var ailmentRows = hitInputs is null ? [] : SupportedAilmentRowsFrom(hitInputs, hand, exertedIncreased);
+        var ailmentRows = hitInputs is null ? [] : SupportedAilmentRowsFrom(hitInputs, hand, exertedIncreased, capturePoisonAgainstVines: true);
         long additionalBlindedIncreased = (long)Player(PlayerHitDamage.VsBlindedDamageStat)
             + Own(PlayerHitDamage.VsBlindedDamageStat);
         var blindedRows = hitInputs is null || additionalBlindedIncreased == 0 ? null
-            : SupportedAilmentRowsFrom(hitInputs, hand, exertedIncreased + additionalBlindedIncreased);
+            : SupportedAilmentRowsFrom(hitInputs, hand, exertedIncreased + additionalBlindedIncreased, capturePoisonAgainstVines: true);
         var ignite = hitInputs is null ? IgniteSettingsFrom(ailmentRows, hand, Get, player)
             : IgniteWithTargetCondition(ailmentRows, hitInputs, hand, Get, exertedIncreased, player);
         bool weaponAttack = !spell && local is not null && SkillsFor(player).IsAttack(gem.Effect) && !SkillsFor(player).RequiresShield(gem.Effect);
@@ -749,6 +762,7 @@ public static partial class Game
             DistanceCritical = distanceCritical,
             WeaponAttack = weaponAttack,
             DirectAttackContact = hitInputs is { Attack: true, Secondary: false },
+            Secondary = hitInputs?.Secondary == true,
             FreezingBowTrigger = weaponAttack && totem is null && swingHand == AttackHand.Main && attackSource?.Bow == true
                 ? CaptureFreezingBowTrigger(player, skillId, Player(Stat.MainHandTriggerSocketedSpellOnFreezingHit)) : null,
             OffHandWeapon = swingHand == AttackHand.Off,
@@ -837,7 +851,7 @@ public static partial class Game
             LocalStunThresholdReduction = spell ? 0 : local?.GetValueOrDefault(Stat.LocalStunThresholdReductionPlusPct) ?? 0,
             WeaponClass = spell ? null : (handWeapon ?? WeaponFor(player)).ItemClass ?? "",
             AccuracyMoreClose = player.Pools.AccuracyMoreInCloseRangePct,
-            AlwaysHits = Get(Stat.GlobalAlwaysHit) != 0, FarShot = projectileDamage && Get(Stat.PlayerFarShot) != 0,
+            AlwaysHits = AttackAccuracyProfile.AlwaysHits(playerStats, own, spell ? null : local), FarShot = projectileDamage && Get(Stat.PlayerFarShot) != 0,
             PointBlank = projectileDamage && Get(Stat.KeystonePointBlank) != 0,
             ReturnMultiplier = ProjectileReturn.DamageMore(Get), Blind = BlindHitInput.Capture(playerStats, own, local),
             // A spell's action spawns its projectiles itself, every one of a volley, from where it stands (Frida
@@ -897,7 +911,7 @@ public static partial class Game
 
             ProjectileOffense.AreaAilments CaptureConeAilments(long additionalIncreased)
             {
-                var rows = SupportedAilmentRowsFrom(coneInputs, hand, additionalIncreased);
+                var rows = SupportedAilmentRowsFrom(coneInputs, hand, additionalIncreased, capturePoisonAgainstVines: true);
                 var ignite = IgniteWithTargetCondition(rows, coneInputs, hand, Get, additionalIncreased, player);
                 return new(WithOverheat(player, skillId, WithIgniteSpread(ignite, playerStats, own, spell, hand)),
                     WithOverheat(player, skillId, BleedSettings(rows, hand, Get, local, melee: false, bow: true, projectileAttack: true, player: player)),
@@ -920,11 +934,15 @@ public static partial class Game
             {
                 DotProfileMore = shot.DotProfileMore * totemDotMore,
                 Soulrend = shot.Soulrend is { } sr ? sr with { DamagePerSecond = sr.DamagePerSecond * totemDotMore } : null,
-                // Pending casts still require their source; released projectiles live with the area session.
-                Leech = new(DamagePacket.Empty, DamagePacket.Empty, DamagePacket.Empty),
             };
         }
         if (hitAndAilmentMore != 1) shot = shot.ScaleHitAndAilmentDamage(hitAndAilmentMore);
+        if (frostbolt && Get(Stat.FrostboltProjectileAcceleration) is > 0 and var acceleration)
+            profile = profile with
+            {
+                Acceleration = ProjectileSpeed.AccelerationCellsPerSecondSquared(baseSpeed, acceleration,
+                    Player, ProjectileSkillSpeed, frostboltSpeedFinal),
+            };
         if (VenomGyreEffect(effect) && totem is null && from is null && !fromMirage
             && sacrifice is { Triggered: false })
         {

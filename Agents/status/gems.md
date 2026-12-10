@@ -9,6 +9,7 @@ Nothing yet.
 
 ## Partly working
 
+- Effective gem levels cap at 40, costs match 3.29.3c client order, and Blink/canonical cooldowns share 33 ms ticks.
 - Socketed gem kills (the player's own, and minion and brand kills) emit incremental `0x00c3` XP when exact client
   math matches, falling back to `0x00bf` otherwise.
 - Icicle Mine variants release their radial or aimed volleys, scale with the detonation chain, and apply their
@@ -148,6 +149,7 @@ Nothing yet.
   Its arrows play their skill's hit art on direct hits, Tornado Shot's burst at the primary split,
   and Caustic Arrow's burst where they land.
   The server draws its Tornado Shot and Arrow Nova arrows, which the client draws only for the player's own shot.
+  Its secondary arrows and its hit, burst and split art follow the gem's skill effect cosmetic.
   Lightning Arrow's beams to extra targets are not drawn for it.
   Reported client CPU spikes remain unresolved ([25](../docs/protocol/25-gem-supports.md)).
   Owner-only damage restriction overrides still await a client check.
@@ -218,6 +220,8 @@ Nothing yet.
   (percent/100)^0.9 * k + 0.5)`, `k` 0.7 for a skill and 0.5 for a support, none below 14;
   fitted against 570 poedb tooltip cells with no mismatch: Haste 20 is 155 Dex, Clarity 20 119 Int, Fireball 20 155).
   Any gem fits any gem socket; a matching red, green or blue socket adds 10% quality (client tutorial and reminder text).
+  Gems also go into and out of items in a stash tab while the stash is open (0x30, 0x2f; retail does it in a normal tab;
+  trade and folder tabs are refused, not checked against retail), with no requirement check and no change to skills.
   Socketing a gem the character is too low or too weak for is refused (0x30, `GemRequirementsUnmet`), and a gem its
   requirements above the character's makes its item inactive (the item's requirements are the highest of its own and its
   gems', `EquipmentStatSources`; lost in PR #175, restored 2026-10-29), as a worn item the character is too low for is: the

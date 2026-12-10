@@ -141,6 +141,7 @@ public static partial class Game
         var types = Supports.Of(aura.Effect)?.Types.ToHashSet();
         int herald = aura.IsHerald ? Get(Stat.DamagePlusPctWithHeraldSkills) : 0;
         bool loneMessenger = aura.IsHerald && Get(Stat.KeystoneHeraldOfDoom) != 0;
+        double farewellMore = HeraldLifeReservationDamageMore(player, aura, stats);
         return (increased, webs, ignited, bleeding, lowLife, contact) =>
         {
             int TargetStat(uint name) => TypedTargetDamageStat(Get, name, ignited, bleeding, lowLife, attack: false);
@@ -153,12 +154,12 @@ public static partial class Game
             var hit = PlayerHitDamage.Resolve(hitRaw, HitStat, conversion,
                 spell: false, area: aura.EffectId != "HeraldOfThunder", secondary: true,
                 supportModifiers: modifiers, skillTypes: types, additionalIncreased: increased + target.HitIncrease);
-            var rows = AilmentPanelStats.Compute(new("secondary", Spell: false), woven, conversion, TargetStat,
+            var rows = AilmentPanelStats.Compute(new("secondary", Spell: false) { CapturePoisonAgainstVines = true }, woven, conversion, TargetStat,
                 increased + target.AilmentIncrease);
             var ignite = IgniteSettingsFrom(rows, "secondary", TargetStat, player);
             var poison = PoisonSettingsFrom(rows, "secondary", TargetStat, player: player);
-            double hitMore = target.HitMore * (loneMessenger ? 2 : 1);
-            double ailmentMore = target.AilmentMore * (loneMessenger ? 1.5 : 1);
+            double hitMore = target.HitMore * (loneMessenger ? 2 : 1) * farewellMore;
+            double ailmentMore = target.AilmentMore * (loneMessenger ? 1.5 : 1) * farewellMore;
             if (hitMore != 1) hit = hit.Scale(hitMore);
             return ailmentMore == 1 ? new(hit, ignite, MonsterIgnites.Settings.None, poison)
                 : new(hit, RepeatAilment(ignite, ailmentMore), MonsterIgnites.Settings.None,
@@ -388,7 +389,7 @@ public static partial class Game
                         player.Minions.OutputQueue.Add(new(overload, "Elemental Overload from " + aura.Name, WorldId: player.Id));
                 }
                 ApplyMonsterReflectToPlayerLocked(player, id, m, mitigated, damage, critical, now, playerStats,
-                    skill.Stats, takenRules, spell);
+                    skill.Stats, takenRules, spell, secondary: !spell);
                 if (tempest)
                 {
                     ArcaneSurgeOnSpellHitLocked(player, playerStats, m);
@@ -464,9 +465,9 @@ public static partial class Game
             * Math.Max(0, 1 + ReservationStat(player, aura, Stat.HeraldOfAshBurningDamagePlusPctFinal) / 100.0)
             * Math.Max(0, 1 + skill.Stats.GetValueOrDefault(Stat.SupportBurningDamagePlusPctFinal) / 100.0)
             * DamageStats.ElementalMore(Get(Stat.CombinedElementalDamagePlusPctFinal))
-            * Math.Max(0, 1 + Get(Stat.DeliriumAuraDamageOverTimePlusPctFinal) / 100.0)
-            * DamageStats.SkillDotMore(DamageType.Fire, Get)
-            * (Get(Stat.KeystoneHeraldOfDoom) != 0 ? 1.5 : 1);
+            * DamageStats.SkillDotMore(DamageType.Fire, Get, spell: false, includeCharges: false)
+            * (Get(Stat.KeystoneHeraldOfDoom) != 0 ? 1.5 : 1)
+            * HeraldLifeReservationDamageMore(player, aura, playerStats);
         double radius = ReservationRadius(player, aura, 10, skill, playerStats);
         double burnSeconds = ReservationDuration(player, aura, Stat.BaseSkillEffectDuration, 4000);
         foreach (var (id, m) in player.Area.Monsters)
@@ -544,6 +545,7 @@ public static partial class Game
                 TickPlayerShockedGroundsLocked(player, now);
             }
             SpiderAspectTickLocked(player, now);
+            ManiaReconcileLocked(player, now, player.Madness.Active);
             MadnessExplosionsLocked(player, now);
         }
         if (thunderDeathEpoch is int epoch)
@@ -620,6 +622,17 @@ public static partial class Game
         ShowReservationArtLocked(player, at, art, AreaArtScale(radius, art), 2.0);
     }
 
+    // A shatter's ice burst: the art of MiscObjects "Shatter" (Metadata/Effects/Spells/shatter/Shatter), a server object
+    // the client never makes by itself. It carries the IceShatter sound; Herald of Ice's own iceherald_explode.ao has none.
+    const string ShatterArt = "Metadata/Effects/Spells/shatter/rig.ao";
+
+    static void ShowShatterLocked(Player player, (int X, int Y) at, double now)
+    {
+        // rig.ao names no default animation: Animated bit 3 starts its only clip ("explode", 3 s).
+        if (player.Connection.Connected && TakeExplosionArt(player, now))
+            ShowReservationArtLocked(player, at, ShatterArt, 1f, 3.0, animatedFlags: 8);
+    }
+
     // Herald of Ash's on-kill explosion: the worn skin's herald_of_ash_impact (MiscAnimatedArtVariations by
     // skill_art_variation; the base one is HeraldOfAshExplosion, flameherald_explode.ao), drawn where the overkilled monster
     // died at the burning's radius. Without it the burn landed with nothing on screen (live 2026-11-29).
@@ -651,19 +664,18 @@ public static partial class Game
     }
 
     // A short-lived server-drawn effect at a point, removed after its lifetime unless the area changed.
-    static void ShowReservationArtLocked(Player player, (int X, int Y) at, string art, float scale, double seconds)
+    static void ShowReservationArtLocked(Player player, (int X, int Y) at, string art, float scale, double seconds,
+        byte animatedFlags = 0)
     {
+        var area = player.Area;
+        var instance = player.Instance;
+        int epoch = player.ProjectileEpoch;
         uint obj = player.TakeObjectId();
         player.Minions.OutputQueue.Add(new(InstanceEntities.CreateObject(obj, InstanceEntities.ObjectTypeHash(EffectObject.TypePath),
-            new EffectObject(at.X, at.Y, art) { Flags0 = EffectObject.FixedRotation, Scale = scale }.Blob()),
+            new EffectObject(at.X, at.Y, art) { Flags0 = EffectObject.FixedRotation, Scale = scale, AnimatedFlags = animatedFlags }.Blob()),
             $"0x02bb create effect 0x{obj:x} {art} at ({at.X}, {at.Y}), scale {scale:0.###}", WorldId: obj, CreatesObject: true));
         player.Minions.OutputQueue.Add(new(InstanceProtocol.EnterWakeZone(obj), null, WorldId: obj));
-        int epoch = player.ProjectileEpoch;
-        SendAfter(player, seconds, async () =>
-        {
-            if (player.Closed || player.LeavingArea || player.ProjectileEpoch != epoch) return;
-            await SendWorldRemoval(player, obj, null);
-        });
+        RemoveSharedEffectAfter(player, area, instance, epoch, obj, seconds);
     }
 
     static void AddChilledGroundLocked(Player player, (int X, int Y) at, double until, int radius, string artPath)

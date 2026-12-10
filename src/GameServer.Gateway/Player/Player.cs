@@ -12,6 +12,10 @@ public sealed record PendingTransfer(ushort Area, ulong Instance, bool New, bool
     /// <summary>Called with Auth's answer to the transfer (a map portal records the map's new instance).</summary>
     public Action<ControlResponse>? Done { get; init; }
 
+    /// <summary>Optional value-type arrival kind resolved once the player enters the destination via
+    /// <see cref="GameEvents.ArrivalSpot"/> (0 = none; null result falls back to <see cref="AtSpawn"/> etc.).</summary>
+    public byte ArrivalKind { get; init; }
+
     /// <summary>With <see cref="New"/>: the new instance's seed (0 = Auth's choice; the capture tour sets it).</summary>
     public uint Seed { get; init; }
 
@@ -198,7 +202,9 @@ public sealed record MonsterAttack(ushort SkillId, double Seconds, double Range,
     public bool Proxy { get; init; }
     /// <summary>Native source ailment chances and modifiers, consumed once by the ordinary incoming-hit path.</summary>
     public PlayerElementalAilments.HitSettings Ailments { get; init; }
+    public int SkillPhysicalToFire { get; init; }
     public int SkillPhysicalToCold { get; init; }
+    public int SkillPhysicalToLightning { get; init; }
     public int DamageMoreVsBurning { get; init; }
     public int DamageMoreAtAreaCentre { get; init; }
     public int ProjectileFormCriticalIncreasePct { get; init; }
@@ -423,6 +429,8 @@ public sealed class SpawnedMonster(string label, PlayerWalk walk, int aggroRange
     public double ReceivedActionUntil;
     public bool ReceivedActionFloor;
     public double RecipientDebuffRate = 1;
+    /// <summary>Final tower multiplier for a minion spawned by a Blight tower.</summary>
+    public double? BlightTowerDamageMore { get; set; }
     /// <summary>Sent out of the wake zone (S→C 0x1aa): the client no longer ticks it.</summary>
     public bool Asleep;
     /// <summary>Kept in the instance but absent from client views during a scripted disappearance.</summary>
@@ -767,6 +775,15 @@ public sealed class SpawnedMonster(string label, PlayerWalk walk, int aggroRange
     readonly Dictionary<(uint Source, string Key), double> sourceMarks = [];
     /// <summary>Whether any source keeps a value on it.</summary>
     public bool HasSourceValues => sourceValues.Count > 0;
+    /// <summary>Whether any source holds a nonzero value of <paramref name="stat"/>.</summary>
+    public bool HasSourceValue(string stat)
+    {
+        foreach (var entry in sourceValues.Keys)
+            if (entry.Stat == stat) return true;
+        return false;
+    }
+    /// <summary>Whether <paramref name="source"/> holds a nonzero value of <paramref name="stat"/>.</summary>
+    public bool HasSourceValue(uint source, string stat) => sourceValues.ContainsKey((source, stat));
     /// <summary>Every source's value of <paramref name="stat"/> on it.</summary>
     public IEnumerable<(uint Source, int Value)> SourceValues(string stat)
     {
@@ -863,6 +880,7 @@ public sealed class SpawnedMonster(string label, PlayerWalk walk, int aggroRange
     public bool Aggro, Dead;
     /// <summary>Instance-local pack identifier from AreaPopulation.Spawn (0 when spawned standalone).</summary>
     public int PackId { get; init; }
+    public bool DropsAreaCard { get; init; }
     /// <summary>Original spawn cell for leash return when pulled past 2 × AggroRange.</summary>
     public (int X, int Y) SpawnAnchor { get; init; }
     /// <summary>True while walking back to <see cref="SpawnAnchor"/> after breaking pursuit.</summary>
@@ -1646,7 +1664,8 @@ public sealed partial class Player(AreaLayout layout, uint ticket, uint seed) : 
     public bool ForceSpellSuppressionLucky, ForceSpellSuppressionUnlucky;
     // /god (GodStats) and the running Righteous Fire, if any; buff instance ids (0x1c1) given out on this connection.
     public bool God;
-    // /god immune: god mode that also takes no damage (hits and ailment ticks); only with God.
+    // /god: takes no damage and loses no life or energy shield to enemies or the area (only its own costs), so cannot
+    // die; only with God.
     public bool Immune;
     public readonly GracePeriod EntryProtection = new();
     public RighteousFireState? RighteousFire;

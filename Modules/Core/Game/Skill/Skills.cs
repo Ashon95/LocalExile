@@ -208,7 +208,7 @@ public static partial class Game
             accuracy.Chance(Monsters.BaseEvasion(player.Pools.Level) ?? 0, false, false));
         var list = weapon.Stats(stats, mainHit, damageFactor).ToList();
         AddHand(mainHit, "main_hand");
-        if (OffhandWeaponFor(player) is { } off)
+        if (EquippedOffhandWeaponFor(player) is { } off)
         {
             var offConversion = SupportedAttackDamage.WithWeaponGains(DamageStats.Conversion(stats, Stats, attack: true), off, Get);
             var offHit = AttackHitConverted(off, stats, MeleeAttack(player), offConversion, new(WeaponAccuracyFor(player, off, stats)));
@@ -217,14 +217,17 @@ public static partial class Game
                 stats, weapon.IncreasedAttackSpeed(stats), AccuracyAttackSpeedDelta(player, stats, off, null, effect: -1));
             list.AddRange(off.OffStats(stats, offHit, offHandAttackSpeedPct: offSpeed));
             AddHand(offHit, "off_hand");
-            // The hands alternate: the panel's per-use, per-second and attacks-per-second rows average both, each hand
-            // weighted by its own critical chance and chance to hit (the Off Hand rows, OffHandPanelStats).
-            var (perUse, perSecond, attacksPerSecond) = DualWieldPanel.Average(mainHit, weapon.AttackSeconds(stats),
-                offHit, DualWieldPanel.OffHandSeconds(off, offSpeed), damageFactor,
-                OffHandDamageFactor(player, stats, n => n is var key ? stats.GetValueOrDefault(key) : 0, own: null));
-            Put(Stat.DisplayHundredTimesDamagePerSkillUse, perUse);
-            Put(Stat.HundredTimesDamagePerSecond, perSecond);
-            Put(Stat.HundredTimesAttacksPerSecond, attacksPerSecond);
+            if (OffhandWeaponFor(player) is not null)
+            {
+                // The hands alternate: the panel's per-use, per-second and attacks-per-second rows average both, each hand
+                // weighted by its own critical chance and chance to hit (the Off Hand rows, OffHandPanelStats).
+                var (perUse, perSecond, attacksPerSecond) = DualWieldPanel.Average(mainHit, weapon.AttackSeconds(stats),
+                    offHit, DualWieldPanel.OffHandSeconds(off, offSpeed), damageFactor,
+                    OffHandDamageFactor(player, stats, n => n is var key ? stats.GetValueOrDefault(key) : 0, own: null));
+                Put(Stat.DisplayHundredTimesDamagePerSkillUse, perUse);
+                Put(Stat.HundredTimesDamagePerSecond, perSecond);
+                Put(Stat.HundredTimesAttacksPerSecond, attacksPerSecond);
+            }
         }
         return list;
 
@@ -759,7 +762,7 @@ public static partial class Game
             if (!SkillsFor(player).IsAttack(effect) && Get(Stat.DisplaySkillDealsSecondaryDamage) != 0
                 && SkillsFor(player).SecondaryHitDamage(effect, supported.Level, supported.Quality) is { IsZero: false } secondaryBase)
             {
-                foreach (var (stat, value) in SecondaryPanelRows(player, Get, playerStats, supported, secondaryBase))
+                foreach (var (stat, value) in SecondaryPanelRows(player, Get, playerStats, supported, secondaryBase, id))
                     if (stat is var key)
                         stats[key] = value;
             }
@@ -777,7 +780,7 @@ public static partial class Game
                     chilled: false, lowLife: false, fullLife: false, lifetap: false,
                     powerCharges: StandardChargeCount(player, ChargeType.Power),
                     enduranceCharges: StandardChargeCount(player, ChargeType.Endurance));
-                double hitMore = bloodMore * chargeMore;
+                double hitMore = bloodMore * chargeMore * LyciaPanelMore(player, id, effect, supported);
                 var inputs = SupportedHitInputsFor(player, id, weapon: shieldWeapon);
                 SupportedHitInputs? offInputs = null;
                 if (inputs is not null && hitMore != 1) inputs = inputs with { Raw = inputs.Raw.Scale(hitMore) };
@@ -925,7 +928,7 @@ public static partial class Game
                 && own.GetValueOrDefault(Stat.TriggeredByPyreSupport) == 0
                 && supported.WornGrant is not { EffectId: GoreShockwaveEffect or StormCascadeEffect or ConsecrateEffect }
                 && own.GetValueOrDefault(Stat.TriggeredByDivineCry) == 0
-                && own.GetValueOrDefault(Stat.TriggeredPrismaticBurst) == 0 && TriggerOnlyReason(supported) is not null
+                && own.GetValueOrDefault(Stat.TriggeredPrismaticBurst) == 0 && TriggerOnlyReason(player, supported) is not null
                 || SupportWeaponDisabledReason(player, effect, own) is not null)
                 stats[OwnAuraRestriction.SkillDisabled] = 1;
             // These display aliases use the same raw snapshot as the character derivation. Apply them after
@@ -1163,6 +1166,9 @@ public static partial class Game
             {
                 var selected = PlayerSkillSourcesNow(player).FirstOrDefault(source => source.Id == skillId && source.Active);
                 if (selected is null || SkillsFor(player).EffectId(selected.Effect) is not { } effect) return null;
+                // The built-in Detonate Mines has its own D button and never takes a bar slot (live 3.30): nothing
+                // is saved, and the bar sent back takes it off the slot the client put it in.
+                if (effect == BuiltInDetonateMinesEffect) return "";
                 entry = effect;
                 if (selected.SourceGem is { } gem)
                 {
@@ -1354,7 +1360,8 @@ public static partial class Game
             var bar = CharacterSaves.SkillBarForSet(current, weaponSet);
             var unassigned = SkillBarLayout.Unassigned(current, weaponSet);
             string attack = SkillEffectId(player, SkillCatalog.FirstSkillId)!;
-            var gems = GemSkillEffects(player).Select(g => SkillsFor(player).EffectId(g.Effect)).OfType<string>().ToList();
+            var gems = GemSkillEffects(player).Select(g => SkillsFor(player).EffectId(g.Effect)).OfType<string>()
+                .Where(effect => effect != BuiltInDetonateMinesEffect).ToList();
             // Seed Weapon Set 2 once from Set 1's shared actions and still-available skills when Set 2 has never been saved.
             List<(int Slot, string Entry)> seeded = [];
             if (weaponSet == 1 && bar.Count == 0)
@@ -1382,6 +1389,14 @@ public static partial class Game
                 }
             }
             List<int> discarded = [];
+            // The built-in Detonate Mines (the D button) was put on the bar by earlier fills: take it off.
+            foreach (var (slot, entry) in bar)
+                if (entry == BuiltInDetonateMinesEffect) discarded.Add(slot);
+            if (discarded.Count > 0)
+            {
+                bar = new(bar);
+                foreach (int slot in discarded) bar.Remove(slot);
+            }
             if (findDiscarded)
             {
                 foreach (var (slot, entry) in bar)
@@ -1655,7 +1670,7 @@ public static partial class Game
             return "this minion is triggered on a critical strike";
         if (triggered && SkillsFor(player).EffectId(effect) == ThunderstormEffect)
             return "Thunderstorm must be used directly";
-        if (!triggered && TriggerOnlyReason(gem) is { } trigger) return trigger;
+        if (!triggered && TriggerOnlyReason(player, gem) is { } trigger) return trigger;
         if (SkillsFor(player).EffectId(effect) == SpellslingerEffect && !SpellslingerLinks(player, skillId).Any())
             return "Spellslinger requires a linked spell";
         if (SkillsFor(player).EffectId(effect) == ManaInfusedStaffEffect && player.Pools.Mana == 0)
@@ -1728,13 +1743,26 @@ public static partial class Game
             return CadenceWeapon(main) && CadenceWeapon(ActiveOffHand(player))
                 ? null : "Ice Crash of Cadence requires two compatible one-handed melee weapons";
         }
+        var offHand = ActiveOffHand(player);
+        bool mainIsWeapon = main?.Type is { } mainType && skills.WeaponBase(mainType.Row) is not null;
+        bool offIsWeapon = offHand?.Type is { } offType && skills.WeaponBase(offType.Row) is not null;
+        if (skills.IsAttack(effect))
+        {
+            // Retail PoE requires BOTH equipped weapons to be compatible with an attack skill when dual wielding.
+            if (mainIsWeapon && offIsWeapon)
+                return Fits(main, null) && Fits(offHand, null) ? null : "the equipped weapon cannot use this skill";
+            if (!mainIsWeapon && offIsWeapon)
+                return Fits(offHand, null) ? null : "the equipped weapon cannot use this skill";
+            if (mainIsWeapon)
+                return Fits(main, null) || Fits(offHand, null) ? null : "the equipped weapon cannot use this skill";
+            return Fits(main, UnarmedClassRow) || Fits(offHand, null) ? null : "the equipped weapon cannot use this skill";
+        }
         if (Fits(main, UnarmedClassRow))
         {
             // An empty main hand fits Doryani's Touch only if the off hand also holds no weapon.
-            if (!allowed.Contains(UnarmedClassRow) || effectId != "DoryanisTouch"
-                || ActiveOffHand(player)?.Type is not { } offType || skills.WeaponBase(offType.Row) is null) return null;
+            if (!allowed.Contains(UnarmedClassRow) || effectId != "DoryanisTouch" || !offIsWeapon) return null;
         }
-        else if (Fits(ActiveOffHand(player), null)) return null;
+        else if (Fits(offHand, null)) return null;
         return "the equipped weapon cannot use this skill";
     }
 
@@ -2172,7 +2200,8 @@ public static partial class Game
             || barChanged
             || (gone.Count > 0 || added.Count > 0)
                 && added.All(id => resolvedBar is not null && Array.IndexOf(resolvedBar, id) >= 0
-                    || SkillEffectId(player, id) is { } effect && saved.Contains(effect)))
+                    || SkillEffectId(player, id) is { } effect
+                        && (effect == BuiltInDetonateMinesEffect || saved.Contains(effect))))
             // A skill really joining or leaving (or a weapon set swap) can empty/swap bound slots: force 0x0053.
             await RestoreSkillBarAfterActorUpdate(player, force: weaponSetChanged || gone.Count > 0 || added.Count > 0);
         // The same recalculation may have changed which worn weapons qualify.
@@ -2297,7 +2326,7 @@ public static partial class Game
             bool detonation = CanDetonateMines(player);
             player.Minions.OutputQueue.Add(new(InstanceEntities.PlayerMinionsChange(player.Id, removedPlaced, detonation),
                 "placed skill source removed from roster", WorldId: player.Id));
-            player.Placed.DetonationPublished = detonation;
+            RecordDetonationPublished(player, detonation);
         }
         foreach (var ground in player.Placed.Grounds.Where(g => gone.Contains(g.Source)).ToArray())
         {

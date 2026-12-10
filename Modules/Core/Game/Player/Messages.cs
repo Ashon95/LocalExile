@@ -14,6 +14,81 @@ public static partial class Game
     // Anything else is logged in hex: those are the next messages to map.
     // The most a hold on the server has been seen to outlast the client's is 33 ms.
     const double HoldEndGraceSeconds = .06;
+    public const double WeaponSwapCooldownSeconds = 0.25;
+
+    sealed class WeaponSwapState
+    {
+        public double LastSwapAt = double.NegativeInfinity;
+        public int NonInstantAction;
+        public int NonInstantRecovery;
+        public int NonInstantEpoch;
+        public double NonInstantUntil = double.NegativeInfinity;
+    }
+
+    static readonly RuleTable<Player, WeaponSwapState> WeaponSwapStates = new();
+
+    internal static void RecordNonInstantSkillBusyLocked(Player player, ushort skillId, int effect, ushort sequence,
+        int actionToken, double startedAt, bool overwrite = false)
+    {
+        var skills = SkillsFor(player);
+        if (skills.IsInstant(effect) || skills.IsChannelled(effect)) return;
+        var own = SupportedSkill(player, skillId).Stats;
+        if (own.GetValueOrDefault(Stat.BaseSkillIsInstant) != 0 || own.GetValueOrDefault(Stat.SkillIsInstant) != 0) return;
+        double duration = LockstepActionHold(player, skillId, sequence);
+        if (duration <= 0) return;
+        var state = WeaponSwapStates.GetOrCreateValue(player);
+        bool sameAction = state.NonInstantAction == actionToken
+            && state.NonInstantRecovery == player.ActionInterruptionGeneration
+            && state.NonInstantEpoch == player.ProjectileEpoch;
+        double until = startedAt + duration;
+        state.NonInstantAction = actionToken;
+        state.NonInstantRecovery = player.ActionInterruptionGeneration;
+        state.NonInstantEpoch = player.ProjectileEpoch;
+        state.NonInstantUntil = sameAction && !overwrite ? Math.Max(state.NonInstantUntil, until) : until;
+    }
+
+    /// <summary>Whether the player is currently performing a non-instant skill (channel, attack swing, or cast/placement windup).</summary>
+    public static bool IsPerformingNonInstantSkillLocked(Player player, double now)
+    {
+        if (player.PaidChannel is { } channel && PaidChannelCurrent(player, channel)) return true;
+        if (VaalCycloneHolds(player, now) || ShieldChargeTraveling(player, now)) return true;
+        if (player.LockstepAttack is { Open: true }) return true;
+        if (now < player.NextAttackAt - 1e-9) return true;
+        if (now < player.LockstepBusyUntil - 1e-9) return true;
+        if (now < player.LockstepActionBackswingUntil - 1e-9) return true;
+        if (WeaponSwapStates.TryGetValue(player, out var state)
+            && state.NonInstantAction == player.ActionCount
+            && state.NonInstantRecovery == player.ActionInterruptionGeneration
+            && state.NonInstantEpoch == player.ProjectileEpoch
+            && now < state.NonInstantUntil - 1e-9)
+            return true;
+        if (SpellWindups.TryGetValue(player, out var windup)
+            && windup.Action == player.ActionCount
+            && windup.Recovery == player.ActionInterruptionGeneration
+            && windup.Epoch == player.ProjectileEpoch
+            && now < windup.Until - 1e-9)
+            return true;
+        if (RetaliationWindups.TryGetValue(player, out var retal)
+            && retal.Action == player.ActionCount
+            && retal.Recovery == player.ActionInterruptionGeneration
+            && retal.Epoch == player.ProjectileEpoch
+            && now < retal.Until - 1e-9)
+            return true;
+        return false;
+    }
+
+    /// <summary>Enforces the 0.25 s weapon-swap cooldown and refuses weapon swaps while performing a non-instant skill
+    /// (input is discarded rather than buffered).</summary>
+    public static bool TryAdmitWeaponSwapLocked(Player player, double now)
+    {
+        if (player.Closed || player.LeavingArea || player.PlayerLife == 0 || player.Paused) return false;
+        if (PlayerActionBlocked(player, now, now)) return false;
+        if (IsPerformingNonInstantSkillLocked(player, now)) return false;
+        var state = WeaponSwapStates.GetOrCreateValue(player);
+        if (now - state.LastSwapAt < WeaponSwapCooldownSeconds - 1e-9) return false;
+        state.LastSwapAt = now;
+        return true;
+    }
     static readonly string MoveMode = Environment.GetEnvironmentVariable("Game_MOVE_MODE") ?? "echo";
     static readonly float MoveSpeed = float.TryParse(Environment.GetEnvironmentVariable("Game_MOVE_SPEED"),
         System.Globalization.CultureInfo.InvariantCulture, out var sp) ? sp : 37f;
@@ -238,7 +313,7 @@ public static partial class Game
                     var projectile = ProjectileApproach(player, use.SkillId, gem.Effect, weapon, use.Slot);
                     var skillStats = SupportedSkill(player, use.SkillId).Stats;
                     int range = projectile?.Range ?? ClassAttackReach(player, gem.Effect, skillStats, hand, targeted: false)
-                        ?? MeleeSkillReach(player, weapon, gem.Effect, skillStats);
+                        ?? HandMeleeSkillReach(player, gem.Effect, hand, use.Slot, skillStats, weapon);
                     int walkRange = Math.Max(range, 1) - 1;
                     var aim = (use.X, use.Y);
                     int tolerance = projectile.HasValue ? ProjectileGroundTolerance(player, gem.Effect, aim) : -1;
@@ -281,18 +356,6 @@ public static partial class Game
                         continue;
                     }
                 }
-                if (cast && gem.Name is not null && IsDashMovementEffect(SkillsFor(player).EffectId(gem.Effect)))
-                {
-                    bool valid;
-                    valid = TryDashLanding(player, gem.Effect, (use.X, use.Y), out _, out _,
-                        skill: use.SkillId, flags: use.Flags);
-                    if (!valid)
-                    {
-                        Console.WriteLine($"[gateway] {player.Connection.Remote} skill 0x{use.SkillId:x4} {gem.Name}: invalid Dash location " +
-                            $"({use.X}, {use.Y}) (t={AreaTime(player):0.000})");
-                        continue;
-                    }
-                }
                 Mark("attackmove");
                 // An attack gem swings with the weapon's attack time, while the client keeps aiming it for as long as the
                 // button is held. A use before the next attack is not a new action: it must not cancel the swing in progress
@@ -312,18 +375,7 @@ public static partial class Game
                             $"at ({use.X}, {use.Y}) (t={AreaTime(player):0.000})");
                         continue;
                     }
-                    if (!await CastGemSkill(player, use.SkillId, dashUse!.From, (use.X, use.Y),
-                            sequence: use.Slot, dashReceipt: dashUse)) continue;
-                    bool dashAcknowledged = false;
-                    await SendWorldRecords(player, player.Id, () =>
-                        [InstanceProtocol.ActionStarted(player.Id, dashUse.From.X, dashUse.From.Y, use.X, use.Y,
-                            use.SkillId, use.Slot, use.Flags), InstanceProtocol.ActionEnded(player.Id)],
-                        $"0x01ab player skill 0x{use.SkillId:x4} {gem.Name}: accepted Dash from ({dashUse.From.X}, {dashUse.From.Y}) " +
-                        $"to ({dashUse.To.X}, {dashUse.To.Y}) (t={dashUse.AcceptedAt:0.000})",
-                        still: () => dashAcknowledged = dashUse.ConfirmNativeUse(player));
-                    if (!dashAcknowledged) continue;
-                    await SendNativeCooldownRefresh(player);
-                    ResyncAfter(player, MovementSeconds(player, gem.Effect, gem.Level, use.SkillId), gem.Name);
+                    await CastGemSkill(player, use.SkillId, dashUse!.From, (use.X, use.Y), sequence: use.Slot, dashReceipt: dashUse);
                     continue;
                 }
                 Mark("ready");
@@ -987,19 +1039,26 @@ public static partial class Game
                 var swapItems = ItemsOf(player);
                 byte wanted = (byte)(bytes[2] == 1 ? 1 : 0);
                 byte finalWeaponSet;
+                bool swapped = false;
                 List<(byte[] Packet, string Label)> swapOutputs = [];
                 // The current-set decision, mutation, qualification and final-set capture share one boundary. Outputs
                 // and SendEquipment may suspend after it; the 0xde set below is the one committed by this message.
                 using (ProjectileMutation(player, advance: false, phase: "weapon swap"))
                 {
                     finalWeaponSet = swapItems.WeaponSet;
-                    if (wanted != swapItems.WeaponSet)
+                    double swapNow = AreaTime(player);
+                    if (wanted != swapItems.WeaponSet && WeaponSwapHistoricRefusal(player) is { } swapRefusal)
+                    {
+                        Console.WriteLine($"[gateway] {player.Connection.Remote} <= 0x00de weapon swap to set {wanted + 1}: refused ({swapRefusal})");
+                    }
+                    else if (wanted != swapItems.WeaponSet && TryAdmitWeaponSwapLocked(player, swapNow))
                     {
                         var sourcesBefore = PlayerSkillSourcesLocked(player);
                         var before = new[] { PlayerInventories.Weapon1, PlayerInventories.Offhand1, PlayerInventories.Weapon2, PlayerInventories.Offhand2 }
                             .ToDictionary(r => r, r => swapItems.Items(r).ToArray());
                         swapItems.SwapWeaponSets(wanted);
                         finalWeaponSet = wanted;
+                        swapped = true;
                         player.Summons.RefreshAt = 0;
                         RemoveRallyingCryOnWeaponSwapLocked(player);
                         using (new PlayerStatScope(player, fresh: true))
@@ -1008,6 +1067,7 @@ public static partial class Game
                             else RecomputePoolsAndSpeed(player);
                             ReconcileBeastCompanionsLocked(player);
                             ReconcileEquipmentSourceLifetimesLocked(player, sourcesBefore);
+                            RefreshVaalSouls(player);
                         }
                         foreach (var (row, old) in before)
                         {
@@ -1021,11 +1081,16 @@ public static partial class Game
                     }
                 }
                 foreach (var (packet, label) in swapOutputs) await Send(player, packet, label);
+                // Always reply with S→C 0xde carrying the committed set so the client clears its swap wait (+0xcfa4)
+                // even when a swap is refused on cooldown or during a non-instant skill (discarded, not buffered).
                 await Send(player, InstanceProtocol.WeaponSet(finalWeaponSet == 1),
                     $"0x00de weapon set {finalWeaponSet + 1}");
-                await SendEquipment(player, swapItems);
-                await RestoreSkillBarAfterActorUpdate(player, force: true);
-                await RunMinionDeathHits(player);
+                if (swapped)
+                {
+                    await SendEquipment(player, swapItems);
+                    await RestoreSkillBarAfterActorUpdate(player, force: true);
+                    await RunMinionDeathHits(player);
+                }
             }
             else if (id == InstanceStash.RenameTabId)
             {

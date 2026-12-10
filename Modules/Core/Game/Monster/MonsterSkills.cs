@@ -113,6 +113,7 @@ public static partial class MonsterSkills
     /// <summary>Its use, with its stats at the monster's level and its look; null when the skill is a plain hit.</summary>
     public static MonsterSkillUse? UseOf(SkillCatalog skills, int effect, byte level)
     {
+        if (effect == TrialmasterTether.Effect) return TrialmasterTether.Use(skills, level);
         if (TargetDebuffOf(skills.EffectId(effect)) is { } targetDebuff) return targetDebuff;
         if (ShapeOf(skills, effect) is not { } shape) return null;
         if (IsFleshrendRaise(effect))
@@ -156,6 +157,10 @@ public static partial class MonsterSkills
             stats[Stat.PhysicalImmunity] = 1;
             return new(shape, row, seconds is > 0 ? seconds.Value : SelfSeconds, stats);
         }
+        // A variant the family name misses (NecromancerEnfeeble): without its curse row every cast stacked, unseen and unblockable.
+        if (shape == MonsterSkillShape.Curse && row == 0 && skills.EffectId(effect) is { } curseId)
+            foreach (var (name, curse) in CurseCatalog.All)
+                if (curseId.Contains(name, StringComparison.Ordinal)) { row = curse.Buff; break; }
         if (MonsterMark(effect) is > 0 and var markRow) row = markRow;
         if (AllyThornsRow(effect) is > 0 and var thornsRow) row = thornsRow;
         if (effect == IceElementalColdThorns) row = ColdThornsBuffRow;
@@ -552,6 +557,33 @@ public static partial class MonsterSkills
     {
         // The skill goes on its cooldown here too: its order may come from a walk-up the kit's choice did not consume.
         BossKits.Consume(m, a, AreaTime(player));
+        var instance = player.Instance;
+        bool trialmasterTether = TrialmasterTether.Handles(m.Variety, a.Effect);
+        bool resetCasterMode = false;
+        if (trialmasterTether)
+        {
+            await SetMonsterStateAsync(player, id, m, "npctransform", 1);
+            await SetMonsterStateAsync(player, id, m, "castermode", 1);
+            resetCasterMode = true;
+        }
+        try
+        {
+            await PlayAction(player, id, m, action, a, use, trialmasterTether);
+        }
+        finally
+        {
+            if (resetCasterMode && instance is not null && LiveAreaPlayer(player, instance) is { } live
+                && MonsterPresent(live, id, m) && !m.Dead)
+            {
+                try { await SetMonsterStateAsync(live, id, m, "castermode", 0); }
+                catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException) { }
+            }
+        }
+    }
+
+    static async Task PlayAction(Player player, uint id,
+        SpawnedMonster m, int action, MonsterAttack a, MonsterSkillUse use, bool trialmasterTether)
+    {
         bool corpseWarp = a.Effect == ExileCorpseWarp;
         if (use.OnCorpse && (await OnCorpse(player, id, m, action, a, use) || !corpseWarp)) return;
         int chargePct = use.Shape == MonsterSkillShape.Travel ? use.Stats.GetValueOrDefault(ChargeStat) : 0;
@@ -730,7 +762,12 @@ public static partial class MonsterSkills
                 double contactAt = AreaTime(player);
                 if (player.PlayerLife > 0 && !InGracePeriod(player)
                     && Dist(player.Walk.Position(contactAt), m.Walk.Position(contactAt)) <= a.Range)
-                    await AddPlayerDebuff(player, use.BuffRow, id, use.Stats, use.Seconds);
+                {
+                    if (trialmasterTether)
+                        await TrialmasterTether.Start(player, id, m, action, a, use);
+                    else
+                        await AddPlayerDebuff(player, use.BuffRow, id, use.Stats, use.Seconds);
+                }
                 break;
         }
     }
