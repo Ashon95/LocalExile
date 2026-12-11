@@ -18,7 +18,7 @@ public static partial class Game
         uint id = player.TakeObjectId();
         // "active" 1: the map device stands open and idle (its .ot: per-player quest flag MapDeviceActive).
         var obj = new HideoutObject(d.X, d.Y, d.Rotation, components, new HideoutDoodad(d.Hash, (byte)d.Variation),
-            [.. states.Select(s => s == "active" ? 1 : 0)]);
+            [.. states.Select(s => s == "active" ? 1 : 0)]) { SharedTimers = HideoutCatalog.SharedTimers(d.Type!) };
         await SendWorldCreate(player, id, InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(d.Type!), obj.Blob()),
             $"0x02bb create hideout doodad 0x{id:x} {d.Name} ({d.Type}) at ({d.X}, {d.Y}), components {string.Join(", ", components)}");
         await SendWorldRecord(player, id, InstanceProtocol.EnterWakeZone(id), $"0x01a9 hideout doodad 0x{id:x} enters wake zone");
@@ -59,7 +59,7 @@ public static partial class Game
         }
         var (x, y) = DeviceCell(d, dx, dy);
         uint id = player.TakeObjectId();
-        var obj = new HideoutObject(x, y, d.Rotation, components, null, [.. states.Select(_ => 0)]);
+        var obj = new HideoutObject(x, y, d.Rotation, components, null, [.. states.Select(_ => 0)]) { SharedTimers = HideoutCatalog.SharedTimers(type) };
         await SendWorldCreate(player, id, InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(type), obj.Blob()),
             $"0x02bb create map device button 0x{id:x} ({type}) at ({x}, {y}) for device 0x{device:x}");
         await SendWorldRecord(player, id, InstanceProtocol.EnterWakeZone(id), $"0x01a9 map device button 0x{id:x} enters wake zone");
@@ -116,7 +116,7 @@ public static partial class Game
             id = button.Key;
             ButtonsOf(player)[id] = (device, d with { X = x, Y = y });
         }
-        await SendWorldRecord(player, id, InstanceProtocol.Teleport(id, x, y, 0x7fffffff),
+        await SendWorldRecord(player, id, InstanceProtocol.Teleport(id, x, y, 0x7fffffff, InstanceProtocol.FollowTerrainZ),
             $"map device button 0x{id:x} follows device 0x{device:x} to ({x},{y})");
         await SendWorldRecord(player, id, InstanceHideoutEditing.Rotation(id, d.Rotation),
             $"map device button rotation {d.Rotation:0.###}");

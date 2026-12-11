@@ -120,6 +120,19 @@ public static partial class Game
         // their cell-based minimum range and scattered destinations above, not this untraced lob model.
         double landing = Math.Max(0.5, Math.Max((aim - origin).Length, projectile.MinimumRange / WorldUnits.PerCell - ahead));
         var target = projectile.Lobbed ? origin + toward * landing : aim;
+        // Multi-projectile lobbed mortars without an angular fan (e.g. SlaveCatcherNetThrow's 3 nets with
+        // projectile_spread_radius = 20) must scatter their landing points instead of stacking every projectile's
+        // EndArea onto the exact same cell for an unavoidable count-times shotgun.
+        if (projectile.Lobbed && count > 1 && nativeTargets is null && projectile.SpreadRadians == 0)
+        {
+            long rawSpread = (long)projectile.SpreadRadius
+                + (long)(count - 1) * SkillStat(Stat.ProjectileSpreadRadiusPerAdditionalProjectile);
+            int fallbackSpread = (int)Math.Ceiling(projectile.AreaRadius > 0 ? projectile.AreaRadius : MonsterMortarRadius());
+            int lobSpread = (int)Math.Clamp(rawSpread > 0 ? rawSpread : fallbackSpread, 1, 40);
+            nativeTargets = Enumerable.Range(0, count)
+                .Select(i => MonsterMortarTarget(from, origin, target, 0, lobSpread, sequence, id, i))
+                .ToArray();
+        }
         var profile = MonsterProjectileProfile(projectile, speed, landing, Math.Max(distance, a.Range) * 1.5 + 5);
         profile = profile with
         {
@@ -184,6 +197,31 @@ public static partial class Game
                 {
                     ExcludeContactTarget = true, SectorPlacement = true, RespectTerrain = true,
                     Delay = ProjectileRuntime.Time(.066), Interval = ProjectileRuntime.Time(.033), PlacementAttempts = 4,
+                },
+            };
+        }
+        if (m.Variety?.Row is 5312 or 5313 && nativeEffect == 6655 && profile.EndArea is { } firstImpact
+            && SkillStat(Stat.NumberOfChains) > 0)
+        {
+            var second = profile with
+            {
+                Id = "Metadata/Projectiles/MatriarchFireMortar2",
+                Count = 1,
+                Range = firstImpact.Radius * 2,
+                HideVisual = false,
+                EndArea = firstImpact with
+                {
+                    Stage = "Matriarch fire mortar second impact",
+                    Multiplier = DamageFactor(SkillStat(Stat.FireMortarSecondHitDamagePlusPctFinal)),
+                },
+            };
+            profile = profile with
+            {
+                Id = "Metadata/Projectiles/MatriarchFireMortar1",
+                EndArea = firstImpact with { Stage = "Matriarch fire mortar first impact" },
+                EndEmission = new(second)
+                {
+                    EndReasons = new HashSet<ProjectileEndReason> { ProjectileEndReason.Landing },
                 },
             };
         }
@@ -266,6 +304,9 @@ public static partial class Game
         }
         if (nativeTargets is not null)
             profile = profile with { ContactCells = SkillsFor(player).ProjectileContactCells(projectile.Metadata) };
+        bool defiledSaw = DefiledExtractorSawblade.Handles(m.Variety, a.Effect);
+        if (defiledSaw) profile = DefiledExtractorSawblade.Flight(profile);
+        var projectileArea = player.Area;
         var owner = session.ActorKey(id, m);
         double flightCells = projectile.Lobbed ? landing : (aim - origin).Length;
         var presentation = MonsterProjectilePresentation(SkillsFor(player).Clips(projectile.Metadata), flightCells / profile.Speed);
@@ -289,7 +330,8 @@ public static partial class Game
                         MinionDamageFactor = Math.Max(0, 1 + SkillStat(Stat.MonsterPenaltyAgainstMinionsDamagePlusPctFinalVsPlayerMinions) / 100d),
                         CloseRangePenaltyPct = Math.Clamp(SkillStat(Stat.MonsterReversePointBlankDamageMinusPctAtMinimumRange), 0, 100),
                         SecondFormCriticalIncreasePct = secondFormCritical,
-                        OnEnd = a.Effect == 5572 && a.Summon is { } orb ? at => MonsterSummon(player, id, m, orb, at)
+                        OnEnd = defiledSaw ? at => DefiledExtractorSawblade.Land(player, projectileArea, id, m, a, at)
+                            : a.Effect == 5572 && a.Summon is { } orb ? at => MonsterSummon(player, id, m, orb, at)
                             : a.Ground is null ? null : at => LeaveSkillGround(player, id, a, at) } };
     }
 

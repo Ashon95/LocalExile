@@ -90,13 +90,22 @@ public static partial class Game
         lock (sent) return [.. sent];
     }
 
+    // Each town room's own Stash and GuildStash lines, through the room's placement in TownNpcs (Room.Cell, Room.Angle):
+    // code 3 (R270) is (y, w - 1 - x) and a quarter turn less, code 0 adds the origin.
     static (StashCatalog.Placement Personal, StashCatalog.Placement Guild)? AdditionalTownStashes(Player player) => player.Layout.Id switch
     {
-        "1_2_town" => (new(192, 283, 0), new(182, 283, 0)),
-        "1_4_town" or "2_9_town" => (new(214, 512, 310 * MathF.PI / 180), new(213, 485, 210 * MathF.PI / 180)),
-        "1_5_town" => (new(337, 336, 282 * MathF.PI / 180), new(335, 347, 282 * MathF.PI / 180)),
-        "2_7_town" => (new(598, 628, 0), new(598, 588, MathF.PI)),
-        "2_8_town" => (new(296, 423, 31 * MathF.PI / 180), new(287, 418, 31 * MathF.PI / 180)),
+        // forest_town.arm (391 x 483, code 3 at (0, 92)): Stash (186, 191) 1.13009, GuildStash (180, 206) 2.296.
+        "1_2_town" => (new(191, 296, 1.13009f + 3 * MathF.PI / 2), new(206, 302, 2.296f + 3 * MathF.PI / 2 - 2 * MathF.PI)),
+        // Act 4's town.arm (759 x 943, code 3): Stash (238, 201) 0.225264, GuildStash (274, 217) -0.772305.
+        "1_4_town" => (new(201, 520, 0.225264f + 3 * MathF.PI / 2), new(217, 484, -0.772305f + 3 * MathF.PI / 2)),
+        // Act 9's town.arm (759 x 943, code 3): Stash (237, 199) 0.359542, GuildStash as Act 4's.
+        "2_9_town" => (new(199, 521, 0.359542f + 3 * MathF.PI / 2), new(217, 484, -0.772305f + 3 * MathF.PI / 2)),
+        // town_01.arm (code 0 at (138, 138)): Stash (200, 199) -1.10249, GuildStash (198, 209) -1.5231.
+        "1_5_town" => (new(338, 337, 2 * MathF.PI - 1.10249f), new(336, 347, 2 * MathF.PI - 1.5231f)),
+        // broken_bridge_town.arm (code 0 at (437, 207)): Stash (164, 425) -0.446008, GuildStash (173, 415) -0.982503.
+        "2_7_town" => (new(601, 632, 2 * MathF.PI - 0.446008f), new(610, 622, 2 * MathF.PI - 0.982503f)),
+        // Act 8's city_town.arm (code 0 at (69, 69)): Stash (225, 353) 0.398396, GuildStash (234, 359) 0.749202.
+        "2_8_town" => (new(294, 422, 0.398396f), new(303, 428, 0.749202f)),
         _ => null,
     };
 
@@ -331,7 +340,8 @@ public static partial class Game
         if (MarkTabSent(player, stash, tab))
         {
             var (slot, items) = stash.Inventory(tab);
-            await Send(player, InstanceInventories.AddInventory(inventory, slot, manager, items),
+            await Send(player, InstanceInventories.AddInventory(inventory, slot, manager, items,
+                    flags: (byte)(slot.Flags | InstanceInventories.FlagAccount)),
                 $"0x00c0 stash tab {tab} inventory {inventory} ({slot.Width} x {slot.Height}): {items.Count} item(s)");
         }
         if (!stash.IsGuild && !stash.IsTrade) player.Connection.StashTabsPreloadedOnly.Remove(tab);
@@ -348,7 +358,8 @@ public static partial class Game
         if (MarkTabSent(player, stash, tab))
         {
             var (slot, items) = stash.Inventory(tab);
-            await Send(player, InstanceInventories.AddInventory(stash.InventoryOf(tab), slot, manager, items),
+            await Send(player, InstanceInventories.AddInventory(stash.InventoryOf(tab), slot, manager, items,
+                    flags: (byte)(slot.Flags | InstanceInventories.FlagAccount)),
                 $"Unique category {stash.NameOf(tab)}: {items.Count} items");
         }
         if (!stash.IsGuild && !stash.IsTrade) player.Connection.StashTabsPreloadedOnly.Remove(tab);
@@ -396,7 +407,8 @@ public static partial class Game
                     items = [.. items.Where(i => !excludeNew.Contains(i.Id))];
             }
             byte manager = stash.IsGuild ? InstanceStash.GuildManager : (byte)0;
-            await Send(player, InstanceInventories.AddInventory(stash.InventoryOf(tab), slot, manager, items),
+            await Send(player, InstanceInventories.AddInventory(stash.InventoryOf(tab), slot, manager, items,
+                    flags: (byte)(slot.Flags | InstanceInventories.FlagAccount)),
                 $"0x00c0 stash tab {tab} inventory {stash.InventoryOf(tab)} (registered before change)");
             if (!stash.IsGuild && !stash.IsTrade) player.Connection.StashTabsPreloadedOnly.Remove(tab);
             await Send(player, InstanceStash.TabLoaded((ushort)tab, stash.InventoryOf(tab), stash.StashKind), $"0x00c8 stash tab {tab} loaded");
@@ -651,7 +663,7 @@ public static partial class Game
     {
         if (player.Closed || player.LeavingArea || player.PlayerLife == 0
             || OpenStashOrNull(player) is not { IsTrade: false } stash) return;
-        if (move.Tabs is not [var (firstTab, firstAffinity), ..])
+        if (move.Tabs.Count == 0)
         {
             Console.WriteLine($"[gateway] {player.Connection.Remote} <= 0x00e1 move item {move.ItemId} to its affinity tab: refused (no tab named): {hex}");
             return;
@@ -662,9 +674,7 @@ public static partial class Game
             && items.Items(row).FirstOrDefault(i => i.Id == move.ItemId) is { } clicked
             ? [clicked.Id, .. items.Items(row).Where(i => i.Item.TypeHash == clicked.Item.TypeHash && i.Id != clicked.Id).Select(i => i.Id)]
             : [move.ItemId];
-        ItemMoves.Transfer? lastMoved = null;
-        LockerAffinityResult? lastLockerMoved = null;
-        byte matchedAffinity = firstAffinity;
+        bool anyMoved = false;
         foreach (uint id in ids)
         {
             foreach (var (tab, affinity) in move.Tabs)
@@ -674,14 +684,13 @@ public static partial class Game
                     if (!player.StashOpen || !InstanceStash.IsLockerAffinity(affinity)
                         || (PersonalStashOf(player).LockerAffinities & (1u << affinity)) == 0)
                         continue;
+                    // Retail omits S→C 0x00d5 on 0xffff League Locker deposits (3.30 capture: only 0x00bf inv=1 + locker).
                     var lockerResult = await GameEvents.TryStoreLockerAffinity(player, affinity, id);
                     Console.WriteLine($"[gateway] {player.Connection.Remote} <= 0x00e1 (locker affinity {affinity}): move item {id} to league locker"
                         + (lockerResult is { Stored: true } ? $" at x={lockerResult.Value.CellX}" : ": refused"));
                     if (lockerResult is { Stored: true })
                     {
-                        lastLockerMoved = lockerResult;
-                        lastMoved = null;
-                        matchedAffinity = affinity;
+                        anyMoved = true;
                         break;
                     }
                     continue;
@@ -689,31 +698,21 @@ public static partial class Game
                 string why = ids.Length > 1
                     ? $"0x00e1 (affinity {affinity}) Ctrl + right click, all {ids.Length} stacks"
                     : $"0x00e1 (affinity {affinity})";
-                if (await TryCtrlClickToStash(player, stash, tab, id, why) is { } moved)
+                if (await TryCtrlClickToStash(player, stash, tab, id, why, affinityNotify: (affinity, kind)) is not null)
                 {
-                    lastMoved = moved;
-                    lastLockerMoved = null;
-                    matchedAffinity = affinity;
+                    anyMoved = true;
                     break;
                 }
             }
         }
-        if (lastLockerMoved is { Stored: true } lockerDone)
+        if (!anyMoved)
         {
-            await Send(player, InstanceStash.EncodeAffinityMoveResult(true, InstanceStash.LockerTabIndex, lockerDone.CellX, matchedAffinity, kind),
-                $"0x00d5 locker affinity move succeeded: x={lockerDone.CellX} affinity={matchedAffinity} kind={kind}");
-        }
-        else if (lastMoved is { } done)
-        {
-            byte cellX = done.TabAdded.Count > 0 ? done.TabAdded[0].X
-                : done.TabChanged.Count > 0 ? done.TabChanged[0].X : (byte)0;
-            await Send(player, InstanceStash.EncodeAffinityMoveResult(true, (ushort)done.Tab, cellX, matchedAffinity, kind),
-                $"0x00d5 affinity move succeeded: tab {done.Tab} x={cellX} affinity={matchedAffinity} kind={kind}");
-        }
-        else
-        {
-            await Send(player, InstanceStash.EncodeAffinityMoveResult(false, firstTab, 0, firstAffinity, kind),
-                $"0x00d5 affinity move refused: tab {firstTab} affinity={firstAffinity} kind={kind}");
+            (ushort Tab, byte Affinity)? fallback = null;
+            foreach (var entry in move.Tabs)
+                if (entry.Tab != InstanceStash.LockerTabIndex) { fallback = entry; break; }
+            if (fallback is var (refusalTab, refusalAffinity))
+                await Send(player, InstanceStash.EncodeAffinityMoveResult(false, refusalTab, 0, refusalAffinity, kind),
+                    $"0x00d5 affinity move refused: tab {refusalTab} affinity={refusalAffinity} kind={kind}");
         }
     }
 
@@ -736,7 +735,8 @@ public static partial class Game
     public static Task CtrlClickToStash(Player player, int tab, uint itemId, string why) =>
         TryCtrlClickToStash(player, StashOf(player), tab, itemId, why, allowCraftingSlot: true);
 
-    static async Task<ItemMoves.Transfer?> TryCtrlClickToStash(Player player, AccountStash stash, int tab, uint itemId, string why, bool allowCraftingSlot = false)
+    static async Task<ItemMoves.Transfer?> TryCtrlClickToStash(Player player, AccountStash stash, int tab, uint itemId, string why,
+        bool allowCraftingSlot = false, (byte Affinity, byte Kind)? affinityNotify = null)
     {
         var items = ItemsOf(player);
         // A row whose items stay where the server put them (GameEvents.RowHoldsItems) keeps them.
@@ -747,7 +747,23 @@ public static partial class Game
         }
         var moved = ItemMoves.InventoryToStash(stash, items, tab, itemId, ShapeOf, out string refused, allowCraftingSlot);
         Console.WriteLine($"[gateway] {player.Connection.Remote} <= {why}: move item {itemId} to stash tab {tab}" + (moved is null ? $": refused ({refused})" : ""));
-        if (moved is not null) await SendTransfer(player, items, stash, moved, tabFirst: false);
+        if (moved is not null)
+        {
+            if (affinityNotify is var (affinity, kind))
+            {
+                // Retail sends 0xc0 + 0xc8 (if tab not yet loaded), then 0xd5 AffinityMoveResult BEFORE the 0xbf pair
+                // (3.30 capture: 00c6 -> 00ce -> 00db -> 00c5 inv=1 -> 00c5 tab).
+                List<uint> tabGone = [.. moved.TabChanged.Select(i => i.Id)];
+                List<InventoryItem> tabNow = [.. moved.TabChanged, .. moved.TabAdded];
+                if (moved.TabItemId != 0) { tabGone.Add(moved.TabItemId); if (moved.LeftInTab is { } l) tabNow.Add(l); }
+                if (tabGone.Count + tabNow.Count > 0) await EnsureTabLoaded(player, stash, moved.Tab, tabGone, tabNow);
+                byte cellX = moved.TabAdded.Count > 0 ? moved.TabAdded[0].X
+                    : moved.TabChanged.Count > 0 ? moved.TabChanged[0].X : (byte)0;
+                await Send(player, InstanceStash.EncodeAffinityMoveResult(true, (ushort)moved.Tab, cellX, affinity, kind),
+                    $"0x00d5 affinity move succeeded: tab {moved.Tab} x={cellX} affinity={affinity} kind={kind}");
+            }
+            await SendTransfer(player, items, stash, moved, tabFirst: false);
+        }
         return moved;
     }
 

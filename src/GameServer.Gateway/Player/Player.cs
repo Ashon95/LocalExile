@@ -84,6 +84,7 @@ public sealed record MonsterKitSkill(int Effect, MonsterAttack Attack, double Co
     /// picks).</summary>
     public int TriggerThreshold { get; init; }
     public bool TriggerTracksDot { get; init; }
+    public bool ContinuationOnly { get; init; }
     /// <summary>Whether this kit skill is a boss teleport (<c>BossMoves.IsTeleport</c>).</summary>
     public bool IsTeleport { get; init; }
     /// <summary>Whether one cast of this kit skill fires a barrage of shots (<c>BossMoves.BarrageOf</c>).</summary>
@@ -1076,9 +1077,16 @@ public sealed class ActiveCompanion(uint entityId, SpawnedMonster monster, bool 
     /// <summary>Number of unique items currently equipped on this companion (for per-unique scaling stats).</summary>
     public int EquippedUniqueCount { get; set; }
 
+    /// <summary>True when this companion's equipment grants the nearby-allies action-speed floor aura.</summary>
+    public bool ActionSpeedFloorAura { get; set; }
+
     /// <summary>Synchronous hit/diversion damage handler invoked inside a locked combat frame; returns actual life
     /// damage taken by the companion.</summary>
     public Func<Player, int, double, int>? ApplyDamageLocked { get; init; }
+
+    /// <summary>Optional typed damage handler taking <c>bypassEnergyShield</c> (e.g. Chaos damage) inside a locked
+    /// combat frame; returns actual life damage taken.</summary>
+    public Func<Player, int, bool, double, int>? ApplyTypedDamageLocked { get; init; }
 
     /// <summary>Asynchronous damage handler for out-of-frame callers; returns actual life damage taken.</summary>
     public Func<Player, int, double, Task<int>>? ApplyDamageAsync { get; init; }
@@ -2020,6 +2028,8 @@ public sealed partial class Player(AreaLayout layout, uint ticket, uint seed) : 
     // (Game.LockstepAttackStart): the next use of a held skill waits for it, and the step pass runs its walk-up.
     public LockstepAttack? LockstepAttack;
     public bool ArriveAtWaypoint;
+    /// <summary>This connection is the character's login (Play), not a move between areas (<see cref="Program.TransferTickets"/>).</summary>
+    public bool LoggedIn;
 
     /// <summary>A walk estimate for a server object on this area's walk map.</summary>
     public WalkEstimator NewWalk(int x, int y, double speed) =>

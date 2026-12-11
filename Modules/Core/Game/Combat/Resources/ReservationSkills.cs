@@ -424,11 +424,17 @@ public static partial class Game
                 }
                 var to = m.Walk.Position(now);
                 if (thunder) ShowHeraldOfThunderStrikeLocked(player, aura, to, id);
-                // Immediate kind 3 before the life update reaches the client's result consumer; 0xffff has no consuming action.
-                player.Minions.OutputQueue.Add(new(InstanceProtocol.ActionHit(player.Id, 0xffff, id,
-                    flags: MonsterHitFlags(blocked: false, critical), kind: 0x03, code: HitCode(mitigated),
-                    angle: HitAngle(to.X - origin.X, to.Y - origin.Y)), aura.Name + " triggered hit", id, m, WorldId: player.Id));
-                CommitAcceptedHitLocked(player, id, m, hit, damage, now, aura.Name, playerKill: true, deferKill: thunderKill, stun: stun);
+                ushort stunMs = RollActionHitRecoveryLocked(player, id, m, stun ?? new(damage), now, AreaRng(player));
+                ushort hitFlags = (ushort)(MonsterHitFlags(blocked: false, critical)
+                    | (stunMs > 0 ? InstanceProtocol.ActionHitStun : 0)
+                    | (hit.Life == 0 ? InstanceProtocol.ActionHitKillingBlow : 0));
+                // Immediate kind 3 before the life update reaches the client's result consumer; 0xfffe/0xffff have no
+                // consuming action, and even 0xfffe avoids 3.29.3c FUN_141e97e20 ES stun suppression ((seq * 0x41a7) & 1).
+                player.Minions.OutputQueue.Add(new(InstanceProtocol.ActionHit(player.Id, (ushort)(stunMs > 0 ? 0xfffe : 0xffff), id,
+                    flags: hitFlags, kind: 0x03, code: HitCode(mitigated),
+                    angle: HitAngle(to.X - origin.X, to.Y - origin.Y), u34: stunMs),
+                    aura.Name + " triggered hit", id, m, WorldId: player.Id));
+                CommitAcceptedHitLocked(player, id, m, hit, damage, now, aura.Name, playerKill: true, deferKill: thunderKill, stun: default(StunHit));
                 if (thunderKill)
                 {
                     if (ConsumeDevouredCorpseLocked(player, id, m, now))
@@ -622,17 +628,6 @@ public static partial class Game
         ShowReservationArtLocked(player, at, art, AreaArtScale(radius, art), 2.0);
     }
 
-    // A shatter's ice burst: the art of MiscObjects "Shatter" (Metadata/Effects/Spells/shatter/Shatter), a server object
-    // the client never makes by itself. It carries the IceShatter sound; Herald of Ice's own iceherald_explode.ao has none.
-    const string ShatterArt = "Metadata/Effects/Spells/shatter/rig.ao";
-
-    static void ShowShatterLocked(Player player, (int X, int Y) at, double now)
-    {
-        // rig.ao names no default animation: Animated bit 3 starts its only clip ("explode", 3 s).
-        if (player.Connection.Connected && TakeExplosionArt(player, now))
-            ShowReservationArtLocked(player, at, ShatterArt, 1f, 3.0, animatedFlags: 8);
-    }
-
     // Herald of Ash's on-kill explosion: the worn skin's herald_of_ash_impact (MiscAnimatedArtVariations by
     // skill_art_variation; the base one is HeraldOfAshExplosion, flameherald_explode.ao), drawn where the overkilled monster
     // died at the burning's radius. Without it the burn landed with nothing on screen (live 2026-11-29).
@@ -664,15 +659,14 @@ public static partial class Game
     }
 
     // A short-lived server-drawn effect at a point, removed after its lifetime unless the area changed.
-    static void ShowReservationArtLocked(Player player, (int X, int Y) at, string art, float scale, double seconds,
-        byte animatedFlags = 0)
+    static void ShowReservationArtLocked(Player player, (int X, int Y) at, string art, float scale, double seconds)
     {
         var area = player.Area;
         var instance = player.Instance;
         int epoch = player.ProjectileEpoch;
         uint obj = player.TakeObjectId();
         player.Minions.OutputQueue.Add(new(InstanceEntities.CreateObject(obj, InstanceEntities.ObjectTypeHash(EffectObject.TypePath),
-            new EffectObject(at.X, at.Y, art) { Flags0 = EffectObject.FixedRotation, Scale = scale, AnimatedFlags = animatedFlags }.Blob()),
+            new EffectObject(at.X, at.Y, art) { Flags0 = EffectObject.FixedRotation, Scale = scale }.Blob()),
             $"0x02bb create effect 0x{obj:x} {art} at ({at.X}, {at.Y}), scale {scale:0.###}", WorldId: obj, CreatesObject: true));
         player.Minions.OutputQueue.Add(new(InstanceProtocol.EnterWakeZone(obj), null, WorldId: obj));
         RemoveSharedEffectAfter(player, area, instance, epoch, obj, seconds);
@@ -700,6 +694,6 @@ public static partial class Game
         player.EnergyShield.Empty();
         player.EnergyShield.Recover((uint)Math.Clamp(old.Shield, 0, uint.MaxValue));
         history.Clear();
-        return InstanceProtocol.Teleport(player.Id, old.X, old.Y);
+        return InstanceProtocol.Teleport(player.Id, old.X, old.Y, worldZ: InstanceProtocol.FollowTerrainZ);
     }
 }

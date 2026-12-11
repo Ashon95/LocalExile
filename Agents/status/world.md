@@ -5,8 +5,13 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Works (verified with the real client)
 
+- Retail area/world framing parity: `0x0020` (`preload=0`) before `0x001d`, `0x001d` preloads (`v1`/`v4`/`optc8`),
+  `0x0023` mid-instance preloads, `0x0021` hideout/portal/tail flags, awake-on-create `0x02bb` with 23-cell tile wake
+  and relevance throttling, `0x01f0` ack, frame-synced `0x001c` Pong, `0x01a8` `DestroyObject`, and `0x02b2` emerge
+  blocking.
 - Presentation polish across core modules: `0x0263`/`0x0225`/`0x0174` item/currency/utility-flask audio and FX, `0x00bb`+`0x00cb` fade teleports, portal `TransitionType` audio, keyed `AreaEnvironments` (`0x00df`), in-place Act 3/5/7 doors, and delayed animated despawns ([31](../docs/protocol/31-presentation-audio-and-polish.md)).
 - Map entry and re-entry report the level of the instance to the client.
+- Unique maps: Hall of Grandmasters opens waves and Death and Taxes advances all four avatars.
 
 - Rotting Core: organ portals and Black Heart work; the blood passage brings players and shared arena loot to Lilly
   ([Act 9](../docs/game/campaign/act9.md)).
@@ -112,6 +117,10 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Partly working
 
+- Mao Kun: Fairgraves starts the crew and Fairgraves, Never Dying directly (8 Booty Chests / ghostly phase pending).
+- An exploding barrel (Chests ModsKeys: ChestBarrelExplosion) hits the players within 12 cells with its BarrelExplosion
+  fire damage 51 ms after it breaks; the radius is estimated from 3.30 captures (hit at 10 cells, missed at 15), and
+  monsters are not hit (no capture explosion hit one). `BarrelBlast.cs`.
 - The area driver stops when its last member leaves during frame catch-up.
   Late-joining peers replay active object life, direct buff and direct stat snapshots, and `ServerLevels` bounds
   inactive area metadata by LRU.
@@ -466,3 +475,4 @@ Part of [Status](../Status.md); what to build next in this area is in
   waypoint either, puts the player at an arbitrary cell; every act area has a seed-1 capture, so this is what any other
   seed does. Quest flags are derived from visited areas and waypoints, not from quests
   ([16](../docs/protocol/16-waypoints.md) "Open").
+- Allflame Capsule space is shared by a voyage party, and each deposit goes to its owner's surface collection.

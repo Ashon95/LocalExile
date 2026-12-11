@@ -300,6 +300,7 @@ internal static class CampaignBossHelpers
 
     public static void SetInvulnerable(Player runner, uint id, SpawnedMonster m, bool invulnerable, ushort? buffRow = null)
     {
+        m.DamageImmune = invulnerable;
         if (invulnerable)
         {
             m.SetTemporaryStats(InvulnerableStatKey, CannotBeDamagedStats);
@@ -317,6 +318,7 @@ internal static class CampaignBossHelpers
 
     public static void ClearInvulnerableOnUnload(GameArea area, uint id, SpawnedMonster m, ushort? buffRow = null)
     {
+        m.DamageImmune = false;
         m.RemoveTemporaryStats(InvulnerableStatKey);
         m.RebuildStats();
         if (buffRow is ushort b) area.Buffs.Clear(id, b, id);
@@ -379,6 +381,27 @@ internal static class CampaignBossHelpers
         PresentedGates.GetValue(runner, _ => []).Add(id);
         foreach (var p in ActivePlayers(runner))
             await PresentGateForPlayer(p, gate);
+        return gate;
+    }
+
+    /// <summary>Rehydrates an existing gate handle from persisted instance state after hot-reload without allocating a
+    /// new object id or emitting a duplicate <c>0x02bb</c> create.</summary>
+    public static ArenaGate? RestoreGate(InstanceState instance, uint id, string objectType, GlyphQuest.Placement at,
+        bool locked, byte lockedState, byte unlockedState, string? fallbackModel = null)
+    {
+        if (id == 0 || QuestObjectTypes.Find(objectType) is not { } info || !QuestObject.CanSerialize(info.Components))
+            return null;
+        int trIdx = QuestObject.TransitionableIndex(info.Components);
+        if (trIdx < 0) return null;
+        bool hasBlockage = info.Components.Contains("TriggerableBlockage");
+        int size = Math.Max(2, info.Size);
+        string? model = info.OwnModel ? null : (string.IsNullOrEmpty(at.Model) ? info.Model ?? fallbackModel : at.Model);
+        var gate = new ArenaGate(id, objectType, model, at.X, at.Y, at.Rotation, at.Z, trIdx, size, hasBlockage, lockedState, unlockedState)
+        {
+            Locked = locked,
+            Components = info.Components,
+        };
+        SaveGateSceneObject(instance, gate);
         return gate;
     }
 

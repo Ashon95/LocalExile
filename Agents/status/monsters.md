@@ -6,6 +6,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 ## Works (verified with the real client)
 
 - Ordinary melee with resolved clip metadata follows native timing ([11](../docs/protocol/11-skills.md) §6).
+- Encounter phases and landings: Vinktar staff, Altered Synthete reinforcements, Silo sawblade and Matriarch mortar.
 - Breaker Toruul's spectral hammers return to their caster ([11](../docs/protocol/11-skills.md)).
 - Bearded Skycaller's Orb of Storms can hit party members who enter its range ([11](../docs/protocol/11-skills.md)).
 - Monsters belong to the area instance: re-entering it finds the living ones where they were, with their damage, and
@@ -235,6 +236,8 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Abyss: pit, crack arms, wave, reward chest per instance. [Docs](../docs/game/league-encounters.md)
   3.29: Abyss is the only source of Abyss Jewels and Stygian Vises (not checked in the client).
   3.29: level 78+ final pits can open the Depths unaided (10% ESTIMATED), adding the Consort or a Crystal Spire.
+  Atlas and Eagon pit stats add pits: Additional Pit Chance, Sustained Horde, Trail of Destruction
+  (not checked in the client).
   The reward platform stands at the ground's height one cell behind the pit and fills it (robot-checked).
   The Trove's items appear 10 frames after its open starts, one per frame, as retail's (robot-checked).
   Abyss monsters climb out of the ground (Emerge) and wait for their clip before acting (robot-checked).
@@ -285,6 +288,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   bonuses (defences, resistances, speed, crit), and clear Blasphemy hexes when enemies leave range. Verified live on
   3.29.3d.
   Docs: [league encounters](../docs/game/league-encounters.md).
+- Mercenary ally-target buffs (Bastion Prismplate, Impenetrable Bastion, Steelskin Ally's guard) reach the owner and
+  allies, and hostile duel Mercenaries get their gear defences (not checked live; `MercenaryCompanion.cs`).
 - Ritual: maps and Act 2 campaign altars, waves, Tribute, Favour window, Vessels, Scarabs, Atlas, and Omens.
   Docs: [league encounters](../docs/game/league-encounters.md).
 - Forbidden Sanctum: Foyer (Relic Altar and Locker, slot unlocks by league flag), 4 floors with airlocks and the
@@ -360,6 +365,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   A skill that declares a duration and a per-stack percentage but no stack count applies one stack: the blood-projectile
   and bonespire family (Greed's essence nova, Belly Totem, Breach, Pyramid, Vendigo) rows omit the count.
   Death-triggered skills such as the Noble Dead and Rhys of Abram soul explosions stay out of living monsters’ attack choices.
+  Sword-and-shield Blood Champions fire their death daemon's blood projectile nova from where they died, shattered or
+  not.
   Arakaali's unsafe generic laser activators and entity-targeted `ArakaaliHide` stay out of generic kits; her dedicated
   controller supplies linked native turret rails, engagement-gated combat/relocation timers, and created
   `TeleportMarkerSerialized1..4` scene objects for native `ArakaaliHide[6885]` corner travel (with server-hidden fallback).

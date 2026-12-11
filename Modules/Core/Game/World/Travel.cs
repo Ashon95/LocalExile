@@ -203,7 +203,7 @@ public static partial class Game
                 RememberLocalGateCheckpoint(player, transition, stop, (tx, ty));
             }
             await SendTransitionFade(player, (tx, ty), $"the gate 0x{use.TargetId:x}");
-            if (await SendWorldRecord(player, player.Id, () => InstanceProtocol.Teleport(player.Id, tx, ty),
+            if (await SendWorldRecord(player, player.Id, () => InstanceProtocol.Teleport(player.Id, tx, ty, worldZ: InstanceProtocol.FollowTerrainZ),
                 $"0x01b7 player through the gate 0x{use.TargetId:x} to ({tx}, {ty}), destination gate at ({pair.X}, {pair.Y})",
                 still: () => PlayerActionCurrent(player, action)))
                 await GameEvents.RunLocalGateUsed(player);
@@ -526,7 +526,7 @@ public static partial class Game
             if (player.Closed || player.LeavingArea || (still is not null && !still())) return false;
             using (ProjectileMutation(player))
                 player.Walk.Teleport(to.X, to.Y, ProjectileWorldTime(player));
-            return await SendWorldRecord(player, player.Id, () => InstanceProtocol.Teleport(player.Id, to.X, to.Y),
+            return await SendWorldRecord(player, player.Id, () => InstanceProtocol.Teleport(player.Id, to.X, to.Y, worldZ: InstanceProtocol.FollowTerrainZ),
                 $"0x01b7 player through {through} to ({to.X}, {to.Y})", still: still);
         }
         finally
@@ -812,7 +812,9 @@ public static partial class Game
         string tag = room.Room.Tag ?? "";
         if (file.EndsWith("_exit", StringComparison.OrdinalIgnoreCase)
             || file.Contains("entrance", StringComparison.OrdinalIgnoreCase)
-            || file.Contains("entry", StringComparison.OrdinalIgnoreCase))
+            || file.Contains("entry", StringComparison.OrdinalIgnoreCase)
+            || !RoomHasBossSpawnPoint(room) && (tag.Contains("entrance", StringComparison.OrdinalIgnoreCase)
+                || tag.Contains("entry", StringComparison.OrdinalIgnoreCase)))
             return false;
         // Act 9 The Rotting Core (2_9_10_2): boss_2.arm is the safe Sin/Lilly Black Core hub room, not a boss arena.
         if (layout.Id == DepravedTrinity.Area && file.Equals("boss_2", StringComparison.OrdinalIgnoreCase))
@@ -1674,6 +1676,7 @@ public static partial class Game
                 AreaLayouts.CameFrom[r.Ticket] = KitavaActTen.ArrivalSource(player.Layout.Id, t.Area) ?? player.Layout.Hash;
                 if (t.ArrivalEntrance is int entrance) AreaLayouts.ArrivalEntrances[r.Ticket] = entrance;
             }
+            RecordTransferTicket(r.Ticket);
             string host = GatewayEndpoint.Host;
             ushort port = GatewayEndpoint.Port;
             await Send(player, InstanceTransfer.ConnectInstance(host, port, r.Ticket, r.Area, player.Connection.TicketKey(r.Ticket), data8: player.Connection.TicketData8(r.Ticket),
@@ -1684,6 +1687,7 @@ public static partial class Game
         {
             MapDevice.TicketArrivals.TryRemove(r.Ticket, out _);
             ArrivalKinds.TryRemove(r.Ticket, out _);
+            TransferTickets.TryRemove(r.Ticket, out _);
             Program.Instances.ClearPreparedLayoutIfEmpty(r.Instance, r.Created, soloOwner);
             await TryLeaveTicket(r.Ticket).ConfigureAwait(false);
         }

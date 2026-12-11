@@ -8,13 +8,16 @@ namespace GameServer.Core.Protocol.Instance;
 /// Animated, InteractionAction, HideoutDoodad, StateMachine, MinimapIcon). Components are written in the type's order
 /// (<paramref name="Components"/>: the deserialized ones, data/object-types.json); a type with any other component is
 /// refused (<see cref="CanSerialize"/>). StateMachine: one value per shared state (<paramref name="States"/>, in the
-/// type's order), no timers.
+/// type's order), then <see cref="SharedTimers"/> idle timers.
 /// </summary>
 public sealed record HideoutObject(int GridX, int GridY, float Rotation, IReadOnlyList<string> Components, HideoutDoodad? Doodad = null,
     IReadOnlyList<int>? States = null, string? Model = null)
 {
     public IReadOnlyList<string> Components { get; init => field = Owned.List(value); } = Owned.List(Components);
     public IReadOnlyList<int>? States { get; init => field = Owned.List(value); } = Owned.List(States);
+    /// <summary>The type's define_shared_timer count: the client's StateMachine reader requires the type's timer count
+    /// (#2031: the Djinn map devices' countdown). Each is written idle.</summary>
+    public int SharedTimers { get; init; }
     static readonly HashSet<string> Supported = ["Positioned", "BaseEvents", "Animated", "InteractionAction", "HideoutDoodad", "StateMachine", "MinimapIcon", "ItemDisplayCase",
         "Functions", "ControlZone", "TriggerableBlockage"];
 
@@ -33,8 +36,9 @@ public sealed record HideoutObject(int GridX, int GridY, float Rotation, IReadOn
                 case "InteractionAction": w.U8(0); break;
                 case "HideoutDoodad": (Doodad ?? throw new ArgumentException("a HideoutDoodad component needs its doodad")).Write(w); break;
                 case "StateMachine":
-                    w.U8((byte)(States?.Count ?? 0)).U8(0);
+                    w.U8((byte)(States?.Count ?? 0)).U8((byte)SharedTimers);
                     foreach (int v in States ?? []) w.CompactI(v).U8(0);   // value, flags
+                    for (int i = 0; i < SharedTimers; i++) w.F32(0f).U8(0);  // idle: seconds left, paused
                     break;
                 case "MinimapIcon": w.U8(0); break;
                 case "TriggerableBlockage": w.U8(0); break;                       // not blocked (QuestObject's form)
@@ -204,20 +208,42 @@ public static class InstanceMapDevice
     /// +0x33, which only bit 1 of this message's flags fills (reader <c>0x1421a73c1</c>): the dispatcher passes it to the
     /// handler (<c>0x14218ca36</c>) and the handler forwards it, per listed portal, as the 7th argument of +0xb8
     /// (<c>0x14218cc2d</c>). It re-runs +0xb8 for every portal on every 0x008f, so a re-sent list relabels them.
-    /// <paramref name="completed"/> sets that bit 1 and nothing else: bit 0 (0x01) is a different byte, +0x32, and
-    /// selects the "just opened" render path, so it stays clear.
+    /// <paramref name="completed"/> sets bit 1 (0x02, +0x33) for the "{0} (Completed)" portal label.
+    /// <paramref name="justOpened"/> sets bit 0 (0x01, +0x32) for the initial open render path and listeners.
+    /// <paramref name="extra64"/> sets bit 2 (0x04) and appends a trailing raw u64 (+0x34).
+    /// Header fields read by 3.29 <c>FUN_1421a7370</c> → <c>FUN_14218c9e0</c>: <paramref name="kind2e"/> (+0x2e → +0xb7e),
+    /// <paramref name="areaLevel"/> (+0x31 → area variable <c>0xa1d8f78f</c>), <paramref name="shuffleSeed"/> (+0x2c → slot
+    /// shuffle seed when a device has &gt; 6 slots), <paramref name="openPortals"/> (+0x2f → <c>open_portals_count</c>),
+    /// and <paramref name="maxUses"/> (+0x30 → <c>total_portal_uses</c>).
     /// </para>
     /// </summary>
-    public static byte[] Portals(uint deviceId, IReadOnlyList<Portal> portals, bool completed = false)
+    /// <summary>Binary-compatible 3-parameter overload forwarding to the full header overload.</summary>
+    public static byte[] Portals(uint deviceId, IReadOnlyList<Portal> portals, bool completed = false) =>
+        Portals(deviceId, portals, completed, areaLevel: 0);
+
+    public static byte[] Portals(uint deviceId, IReadOnlyList<Portal> portals, bool completed, byte areaLevel,
+        bool justOpened = false, byte? openPortals = null, byte? maxUses = null,
+        ushort shuffleSeed = 0, byte kind2e = 0, ulong? extra64 = null)
     {
-        // The flags byte: bit 1 (0x02) is the completed label, 0 is a plain one.
-        var w = new GameServer.Core.Protocol.Login.LoginWriter().U16(PortalsId).U8((byte)(completed ? 0x02 : 0x00)).U8(0).U8(0)
-            .U32(deviceId).U16(0).U8(0).U8(0).U8((byte)portals.Count);
+        byte flags = (byte)((justOpened ? 0x01 : 0x00) | (completed ? 0x02 : 0x00) | (extra64 is not null ? 0x04 : 0x00));
+        byte open = openPortals ?? (deviceId == 0 ? (byte)0 : (byte)Math.Min(byte.MaxValue, portals.Count(p => p.Area != 0)));
+        byte uses = maxUses ?? (deviceId == 0 ? (byte)0 : (byte)Math.Max((int)open, 6));
+        var w = new GameServer.Core.Protocol.Login.LoginWriter()
+            .U16(PortalsId)
+            .U8(flags)
+            .U8(kind2e)
+            .U8(areaLevel)
+            .U32(deviceId)
+            .U16(shuffleSeed)
+            .U8(open)
+            .U8(uses)
+            .U8((byte)portals.Count);
         foreach (var p in portals)
         {
             w.U32(p.ObjectId).U16(p.Area);
             if (p.Area != 0) w.U16(p.Variation).U8(0).U8(0).U8(p.Style).WStr(p.Owner);
         }
+        if (extra64 is ulong tail) w.RawU64(tail);
         return w.ToArray();
     }
 }

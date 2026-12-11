@@ -609,6 +609,8 @@ public static partial class MonsterSkills
         }
         string? effectId = a.Effect is int effectRow && use.Shape == MonsterSkillShape.Travel
             ? SkillsFor(player).EffectId(effectRow) : null;
+        bool memoryPhase = player.Layout.Id == DistantMemory.Area && m.Variety is { } variety
+            && a.Effect is int memoryEffect && DistantMemory.IsPhaseEffect(variety, memoryEffect);
         bool delayedWarp = use.Shape == MonsterSkillShape.Travel && a.Effect is int warpEffect
             && SkillCatalog.ActionTypeId(warpEffect) == "LightningWarp";
         double startedAt = 0, seconds = a.Seconds, warpDelay = 0;
@@ -739,6 +741,12 @@ public static partial class MonsterSkills
                     await LeaveSkillGround(player, id, a, target);
                 break;
             case MonsterSkillShape.Self:
+                if (memoryPhase)
+                {
+                    if (await WaitMonsterActionTime(player, id, m, action, startedAt + seconds))
+                        await DistantMemory.BeginWave(player, id, m);
+                    return;
+                }
                 if (recipient is { } selected)
                 {
                     if (!selected.Monster.Dead && selected.Monster.Life > 0 && MonsterPresent(player, selected.Id, selected.Monster))
@@ -796,7 +804,7 @@ public static partial class MonsterSkills
             double now = AreaTime(player);
             departure = monster.Walk.Position(now);
             monster.Walk.Teleport(destination.X, destination.Y, now);
-            return InstanceProtocol.Teleport(id, destination.X, destination.Y);
+            return InstanceProtocol.Teleport(id, destination.X, destination.Y, worldZ: InstanceProtocol.FollowTerrainZ);
         })) return;
         if (attack.Damage.IsZero) return;
         double radius = (attack.AreaRadius > 0 ? attack.AreaRadius : 16) * monster.Effects.AreaScaleFactor;

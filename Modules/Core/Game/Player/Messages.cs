@@ -94,9 +94,10 @@ public static partial class Game
         System.Globalization.CultureInfo.InvariantCulture, out var sp) ? sp : 37f;
 
     // Where the player appears in the area, with the line that says why. Back through a town portal: where the portal
-    // stands (OpenTownPortal). Waypoint travel: next to the destination's waypoint, which a generated area has only from
-    // the walk-map recorder's capture for this seed (live.ps1 -Walkmaps). Otherwise next to the exit back; Resurrect at
-    // Checkpoint and the monster packs' clearance use it too. Read when 0x1d goes out (the packs' plan) and at 0x7d.
+    // stands (OpenTownPortal). Waypoint travel, and a login into a town as in the real game: next to the destination's
+    // waypoint, which a generated area has only from the walk-map recorder's capture for this seed (live.ps1 -Walkmaps).
+    // Otherwise next to the exit back; Resurrect at Checkpoint and the monster packs' clearance use it too. Read when 0x1d
+    // goes out (the packs' plan) and at 0x7d.
     static (AreaLayout Layout, string? Note) ArrivalLayout(Player player)
     {
         var layout = player.Layout;
@@ -106,6 +107,11 @@ public static partial class Game
         {
             var (ax, ay) = layout.Near((arrival.GridX, arrival.GridY));
             return (layout with { SpawnX = ax, SpawnY = ay }, $"arrived by waypoint: spawn ({ax}, {ay}) next to the waypoint at ({arrival.GridX}, {arrival.GridY})");
+        }
+        if (player.LoggedIn && WaypointCatalog.Areas.IsTown(layout.Hash) && layout.Waypoint is { } town)
+        {
+            var (tx, ty) = layout.Near((town.GridX, town.GridY));
+            return (layout with { SpawnX = tx, SpawnY = ty }, $"logged in: spawn ({tx}, {ty}) next to the town's waypoint at ({town.GridX}, {town.GridY})");
         }
         if (layout.Arrival(player.CameFrom, player.ArrivalEntrance) is var (ex, ey) && (ex, ey) != (layout.SpawnX, layout.SpawnY))
             return (layout with { SpawnX = ex, SpawnY = ey }, $"arrival from 0x{player.CameFrom:x4}: ({ex}, {ey})");
@@ -592,7 +598,7 @@ public static partial class Game
                                     player.Walk.Face(to.Landing, to.At);
                                 }
                                 return [started, InstanceProtocol.ActionEnded(player.Id),
-                                    InstanceProtocol.Teleport(player.Id, to.Landing.X, to.Landing.Y)];
+                                    InstanceProtocol.Teleport(player.Id, to.Landing.X, to.Landing.Y, worldZ: InstanceProtocol.FollowTerrainZ)];
                             }
                             return cast ? [started, InstanceProtocol.ActionEnded(player.Id)] : [started];
                         }, echoLog, still: EchoStill);
@@ -653,7 +659,7 @@ public static partial class Game
                     ResyncAfter(player, MovementSeconds(player, gem.Effect, gem.Level, use.SkillId), gem.Name);
                 if (!PlayerActionCurrent(player, action)) continue;
                 if (MoveMode == "teleport")
-                    await SendWorldRecord(player, player.Id, InstanceProtocol.Teleport(player.Id, use.X, use.Y),
+                    await SendWorldRecord(player, player.Id, InstanceProtocol.Teleport(player.Id, use.X, use.Y, worldZ: InstanceProtocol.FollowTerrainZ),
                         $"0x01b7 teleport to ({use.X}, {use.Y})", still: () => PlayerActionCurrent(player, action));
                 else if (MoveMode == "move")
                 {
@@ -1303,22 +1309,16 @@ public static partial class Game
                     await PlayerEnteredArea(player);
                     // Record the area visit after 0x2bb PlayerObject is sent: the client's CharacterAudioController
                     // (0x140108c80) snapshots the 0x2bb quest flags as its baseline, so the new area's StartQuestFlags
-                    // (Visited-*) must transition 0 -> 1 in a subsequent 0x2bc update (sent by SendWaypoints below, or
-                    // directly when the waypoint table is absent) for Enter* character voice lines to play once on first entry.
+                    // (Visited-*) must transition 0 -> 1 in a subsequent 0x2bc update for Enter* character voice lines
+                    // to play once on first entry. Waypoints (0x004c), Gold (0x02aa), WornCosmetics (0x01f3),
+                    // SkillBar (0x0053), and initial MonstersRemaining (0x01a0) were sent before 0x0021 in SendPlayer.
                     bool newlyVisited = RecordVisit(player);
-                    await SendWaypoints(player);
-                    if (newlyVisited && WaypointCatalog.Areas.Entries.Count == 0)
-                        await SendWorldRecord(player, player.Id, [], "0x02bc player quest flags (area visit)",
+                    if (newlyVisited)
+                        await SendOwnWorldRecord(player, [], "0x02bc player quest flags (area visit)",
                             atGate: () => QuestFlagPresentation(player));
                     if (newlyVisited && CharacterAudioCatalog.Default.FirstEntryFor(player.Layout.Id) is { } firstEntry)
                         await Send(player, InstanceNpcs.TextAudio(0, firstEntry.NpcRow, firstEntry.TextAudioRow),
                             $"0x01c7 first-entry NPC audio for {player.Layout.Id} (npc {firstEntry.NpcRow}, line {firstEntry.TextAudioRow})");
-                    uint gold = PersonalStashOf(player).Gold;
-                    await Send(player, InstanceEntities.Gold(gold), $"0x02aa gold: {gold} (account, {player.Character.League ?? "Standard"})");
-                    // The worn cosmetics (S→C 0x1f3): the client's worn table starts empty with every instance connection.
-                    await SendWornCosmetics(player, "entering the area");
-                    // The saved skill bar (S→C 0x53), right after the player and the area.
-                    await SendSkillBar(player);
                     // The equipment again (S→C 0x02bc), as after an equip: the player object's own list does not set how a
                     // two-handed weapon is held, the update does (live 2026-10-22: it was held one-handed after every load).
                     await SendModel(player, Looks(player, ItemsOf(player)), "entering");
@@ -1368,6 +1368,8 @@ public static partial class Game
                     if (!player.Closed && !player.LeavingArea) await GameEvents.RunClientReady(player);
                 }
             }
+            else if (id == InstanceProtocol.ClientLoadedId)
+                await SendWorldRecord(player, player.Id, InstanceProtocol.ClientLoadedAck(player.Id), "0x01f0 client loaded ack");
             else if (id == InstanceItems.CurrencyApplicationForesightRequestId)
             {
                 // C→S 0x29d: Hinekora's Lock single-item preview request (20 bytes).
@@ -1415,6 +1417,10 @@ public static partial class Game
         if (GameEvents.FirstCurrencyRefusal(player, target.Item, currency.Item.TypeHash) is not null) return null;
         var random = ItemRolls.ForeseeRandom(target.Item, currency.Item.TypeHash);
         string? currencyId = currencyType?.Id;
+        // Reflecting Mist: the preview is the item the target turns into (poewiki: the Lock previews one of the two).
+        if (currencyId == CurrencyEffects.ReflectingMist)
+            return RollsFor(player).ReflectRefusal(target.Item) is null
+                ? RollsFor(player).Reflect(target.Item, random).Kept : null;
         Item? raw;
         if (!target.Item.Mirrored && !target.Item.Vestigial
             && currencyId is not (CurrencyEffects.HinekorasLock or CurrencyEffects.MirrorOfKalandra)

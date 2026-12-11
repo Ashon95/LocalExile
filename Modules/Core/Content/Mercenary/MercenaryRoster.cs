@@ -259,7 +259,8 @@ public sealed partial class MercenaryModule
             || HideoutCatalog.TypeOf(type) is not var (components, states) || !HideoutObject.CanSerialize(components)) return null;
         uint id = player.TakeObjectId();
         // One value per shared state: the client refuses a StateMachine whose count differs from its type's.
-        var obj = new HideoutObject(at.X, at.Y, at.Rotation, components, new HideoutDoodad(banner.Hash, 0), [.. states.Select(_ => 0)], models[0]);
+        var obj = new HideoutObject(at.X, at.Y, at.Rotation, components, new HideoutDoodad(banner.Hash, 0), [.. states.Select(_ => 0)], models[0])
+            { SharedTimers = HideoutCatalog.SharedTimers(type) };
         await SendWorldCreate(player, id, () => InstanceEntities.CreateObject(id, InstanceEntities.ObjectTypeHash(type), obj.Blob()),
             $"0x02bb mercenary banner 0x{id:x} (key {key}) at ({at.X}, {at.Y})");
         await SendWorldRecord(player, id, InstanceProtocol.EnterWakeZone(id), $"0x01a9 mercenary banner 0x{id:x} enters wake zone");
@@ -287,7 +288,7 @@ public sealed partial class MercenaryModule
         }
         lock (player.Npcs)
             if (player.Npcs.TryGetValue(mid, out var npc)) player.Npcs[mid] = npc with { X = to.X, Y = to.Y };
-        await SendWorldRecord(player, mid, InstanceProtocol.Teleport(mid, to.X, to.Y),
+        await SendWorldRecord(player, mid, InstanceProtocol.Teleport(mid, to.X, to.Y, worldZ: InstanceProtocol.FollowTerrainZ),
             $"mercenary key {key} 0x{mid:x} follows its banner to ({to.X}, {to.Y})");
         await SendWorldRecord(player, mid, InstanceHideoutEditing.Rotation(mid, at.Rotation),
             $"mercenary key {key} 0x{mid:x} turns with its banner to {at.Rotation:0.###}");
@@ -878,6 +879,7 @@ public sealed partial class MercenaryModule
             bool skillsChanged = false;
             ushort[] removedSkillIds = [];
             uint life = 0, maxLife = 0;
+            uint? updatedEs = null;
             MonsterCatalog.Variety? variety = null;
             using (ProjectileMutation(player))
             {
@@ -908,9 +910,23 @@ public sealed partial class MercenaryModule
                 if (activeComp is not null)
                 {
                     activeComp.Computed = computed;
+                    uint esBefore = activeComp.ShieldPool.Current;
                     activeComp.ShieldPool.SetMaximum(computed.MaxEnergyShield);
+                    if (activeComp.ShieldPool.Current != esBefore || activeComp.ShieldPool.Current != activeComp.LastSentEs)
+                    {
+                        activeComp.LastSentEs = activeComp.ShieldPool.Current;
+                        player.Area.Life.Set(entityId, AreaLife.EnergyShieldPool, activeComp.ShieldPool.Current);
+                        updatedEs = activeComp.ShieldPool.Current;
+                    }
                     if (player.Companion is { } ac && ac.EntityId == entityId)
+                    {
                         ac.EquippedUniqueCount = computed.EquippedUniqueCount;
+                        if (ac.ActionSpeedFloorAura != computed.HasActionSpeedFloorAura)
+                        {
+                            ac.ActionSpeedFloorAura = computed.HasActionSpeedFloorAura;
+                            NotifyActionSpeedFloorChanged(player);
+                        }
+                    }
                     var oldKit = activeComp.Kit;
                     (updatedSkills, removedSkillIds) = RebuildCompanionKitAndAuras(player, activeComp, kind, build);
                     // The client times each action from its skill record, so a speed change (Haste) sends the records again.
@@ -955,6 +971,13 @@ public sealed partial class MercenaryModule
             {
                 await SendWorldRecord(player, entityId, InstanceProtocol.LifeUpdate(entityId, life),
                     $"0x01b1 mercenary 0x{entityId:x} life {life}/{maxLife}");
+            }
+
+            if (updatedEs is uint currentEs)
+            {
+                await SendWorldRecord(player, entityId,
+                    InstanceProtocol.LifeUpdate(entityId, currentEs, 0, AreaLife.EnergyShieldPool),
+                    $"0x01b1 mercenary 0x{entityId:x} es {currentEs}/{computed.MaxEnergyShield}");
             }
         }
         finally

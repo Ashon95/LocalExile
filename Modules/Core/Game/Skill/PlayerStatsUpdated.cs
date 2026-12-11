@@ -22,6 +22,7 @@ public static partial class Game
         ChargesOf(player).Observe(Get);
         WakeCharges(player);
         WakeFootsteps(player);
+        ReconcileArcaneWakeSource(player);
         // What the pools are built of (Adrenaline, Fortification, the aspects and aura reservations, conditional items):
         // a change rebuilds them, and the steps that read the pools run in the next phase.
         EnsureConditionalItemPools(player);
@@ -30,6 +31,7 @@ public static partial class Game
         ReconcileDeathAura(player);
         ReconcileFaminebind(player);
         EnsureFortificationPools(player);
+        EnsureEverlastingSacrificePools(player, Get);
         ConfigureFortificationRecovery(player, player.Pools.Life, Get);
         ConfigureLeech(player, Get, CriticalOnLowLife(player, stats));
         ConfigureKillOnslaught(player, Get);
@@ -39,8 +41,12 @@ public static partial class Game
         ReconcileRampageSource(player, stats);
         if (player.RageRetired || player.PlayerLife == 0) player.Rage.Clear();
         if (player.ResourceEffectsState is ResourceEffectsState state && ResourceEffectsCurrent(player, state))
+        {
             state.Mana.Observe(RageStat(stats, ManaRecoveryRules.RagePer200),
                 Get(Stat.GainXFrenzyChargesAfterSpending200Mana), Get(Stat.LocalDisplayGainPowerChargeOnSpendingMana) > 0 ? 1 : 0);
+            if (Get(Stat.GainSpellCostAsEnergyShieldEveryFifthCast) <= 0)
+                state.TawhanukuPaidSpells = 0;
+        }
         // A new immunity removes the ailments it rejects; the stats that read them follow.
         var ailments = player.ElementalAilments.Snapshot(now);
         player.ElementalAilments.Reconcile(PlayerElementalDefencesAt(player, now, Get));
