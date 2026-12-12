@@ -534,8 +534,30 @@ public static partial class Game
     const int DoryaniResistOffset = 1_000_000;
     const string LightningResistEqualsYours = "nearby_enemies_lightning_resist_equal_to_yours";
 
+    const int HelmetElementalTakenTemplate = 252;
+    // These native item BuffTemplates apply to hostile targets within 60 cells of the wearer.
+    static readonly (uint Display, uint Applied, int Template, ushort Buff, string Name)[] HelmetEnemyAuras =
+    [
+        (Stat.LocalDisplayNearbyEnemyPhysicalDamageTakenPlusPct, Stat.PhysicalDamageTakenPlusPct, 251, 1192, "EnemyPhysicalDamageTakenAuraUber1_"),
+        (Stat.LocalDisplayNearbyEnemyElementalDamageTakenPlusPct, Stat.ElementalDamageTakenPlusPct, HelmetElementalTakenTemplate, 1529, "EnemyElementalDamageTakenAuraUber1"),
+        (Stat.LocalDisplayNearbyEnemyLightningDamageResistancePct, Stat.BaseLightningDamageResistancePct, 297, 1190, "EnemyLightningResistanceAuraInfluence1_"),
+        (Stat.LocalDisplayNearbyEnemyFireDamageResistancePct, Stat.BaseFireDamageResistancePct, 298, 1188, "EnemyFireResistanceAuraInfluence1"),
+        (Stat.LocalDisplayNearbyEnemyColdDamageResistancePct, Stat.BaseColdDamageResistancePct, 299, 1189, "EnemyColdResistanceAuraInfluence1__"),
+        (Stat.LocalDisplayNearbyEnemyChaosDamageResistancePct, Stat.BaseChaosDamageResistancePct, 300, 1191, "EnemyChaosResistanceAuraInfluence1_"),
+    ];
+
+    static void AddHelmetEnemyAuras(Player player, List<PassiveBuffAuras.Aura> auras)
+    {
+        if (ItemsOf(player).Items(PlayerInventories.Helmet).FirstOrDefault() is not { } helmet
+            || IsInactive(player, helmet.Id)) return;
+        var mods = ItemsFor(player).Mods;
+        foreach (var (display, applied, template, buff, name) in HelmetEnemyAuras)
+            if (ItemModStats.LocalValue(helmet.Item, mods, display) is int value and not 0)
+                auras.Add(new(template, name, buff, 60, [3], [(applied, value)]));
+    }
+
     // The player's own side of the step: what every monster's step reads. Its Hash changes when any of it does.
-    sealed record EnemyDebuffScope(bool Alive, IReadOnlyList<PassiveBuffAuras.Aura> Auras, ushort? PrideBuff, (int Min, int Max) PrideValues,
+    sealed record EnemyDebuffScope(bool Alive, IReadOnlyList<PassiveBuffAuras.Aura> Auras, ushort? PrideBuff, ushort PrideSkill, (int Min, int Max) PrideValues,
         int FleshRadius, int FleshPhysical, int? LightningEquals, bool ZeroChaosResistance,
         int? RamakoFireDotResist, bool SettlingAsh, int ChampionTauntRadius,
         int PerAilmentType, CurseAura[] Curses, FlaskCurseAura[] FlaskCurses, IReadOnlyDictionary<uint, int>? CurseStats,
@@ -573,6 +595,7 @@ public static partial class Game
         if (DynamicScalingStats.NearbyUnnerveRadius(playerStats) is int unnerveRadius and > 0)
             auras.Add(new(0, "NearbyEnemiesAreUnnervedUnique__1", UnnervedBuffRow, unnerveRadius, [3], []));
         bool alive = player.PlayerLife > 0;
+        if (alive && !InTown(player)) AddHelmetEnemyAuras(player, auras);
         int crushRage = playerStats.GetValueOrDefault(Stat.NearbyEnemiesAreCrushedWhileYouHaveXRage);
         if (alive && crushRage > 0 && playerStats.GetValueOrDefault(Stat.CurrentRage) >= crushRage)
             auras.Add(new(0, "EnemiesCrushedWithRage", CrushedBuffRow, 30, [3], []));
@@ -737,7 +760,7 @@ public static partial class Game
             hash.Add(playerStats.GetValueOrDefault(Stat.ElementalistChillMaximumMagnitudeOverride));
             hash.Add(playerStats.GetValueOrDefault(Stat.PermanentDamagePlusPctPerSecondOfChill));
         }
-        hash.Add(pride?.Buff); hash.Add(prideValues); hash.Add(fleshRadius); hash.Add(fleshPhysical); hash.Add(lightningEquals); hash.Add(zeroChaosResistance);
+        hash.Add(pride?.Buff); hash.Add(pride?.SkillId); hash.Add(prideValues); hash.Add(fleshRadius); hash.Add(fleshPhysical); hash.Add(lightningEquals); hash.Add(zeroChaosResistance);
         if (impurities is not null)
             foreach (var (row, until) in impurities) { hash.Add(row); hash.Add(until); }
         hash.Add(nearbyFlaskShock);
@@ -755,7 +778,7 @@ public static partial class Game
         foreach (var c in curses) { hash.Add(c.Aura.SkillId); hash.Add(c.Radius); hash.Add(c.MadnessSeconds); }
         foreach (var c in flaskCurses) { hash.Add(c.Effect); hash.Add(c.Level); hash.Add(c.Radius); }
         if (curseStats is not null) hash.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(curseStats));
-        return new(alive, auras, pride?.Buff, prideValues, fleshRadius, fleshPhysical, lightningEquals, zeroChaosResistance,
+        return new(alive, auras, pride?.Buff, pride?.SkillId ?? 0, prideValues, fleshRadius, fleshPhysical, lightningEquals, zeroChaosResistance,
             ramakoFireDotResist, settlingAsh, championTauntRadius, perAilmentType, curses, flaskCurses, curseStats,
             [.. cursedCorpses.Select(c => c.Id)], alive && StatOf(playerStats, Stat.EnemiesNearMarkedEnemyAreBlinded) > 0,
             impurities, nearbyChill ? playerStats : null, chillRadius, nearbyFlaskShock ? playerStats : null, nearbyExposures,
@@ -1005,7 +1028,20 @@ public static partial class Game
         foreach (var aura in scope.Auras)
         {
             if (!living || !In(aura.Definition)) continue;
-            if (!m.PlayerAuras.ContainsKey((player.Id, aura.Definition)))
+            if (aura.Definition == AuraCatalog.PrideBuffRow)
+            {
+                // Retail sends Pride on enemies with SourceSkill and List = [minPct, maxPct] (e.g. [19, 39]).
+                ushort prideTag = (ushort)(HashCode.Combine(scope.PrideSkill, scope.PrideValues.Min, scope.PrideValues.Max) & 0xFFFF);
+                if (prideTag == 0) prideTag = 1;
+                if (!m.PlayerAuras.TryGetValue((player.Id, aura.Definition), out ushort shown) || shown != prideTag)
+                {
+                    m.PlayerAuras[(player.Id, aura.Definition)] = prideTag;
+                    player.Area.Buffs.Set(id, new(aura.Definition, player.Id, scope.PrideSkill,
+                        List: [(uint)Math.Max(0, scope.PrideValues.Min), (uint)Math.Max(0, scope.PrideValues.Max)]));
+                    counts[0]++;
+                }
+            }
+            else if (!m.PlayerAuras.ContainsKey((player.Id, aura.Definition)))
             {
                 m.PlayerAuras[(player.Id, aura.Definition)] = 1;
                 player.Area.Buffs.Set(id, new(aura.Definition, player.Id));
@@ -1015,7 +1051,7 @@ public static partial class Game
                 m.MarkSource(player.Id, ImpurityMark(aura.Definition)!, until);
             foreach (var (sKey, sVal) in aura.Stats)
             {
-                if (sKey == elementalKey)
+                if (sKey == elementalKey && aura.Row != HelmetElementalTakenTemplate)
                 {
                     elemental += sVal;
                     continue;

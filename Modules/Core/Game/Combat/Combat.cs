@@ -657,8 +657,9 @@ public static partial class Game
         }
         bool cryExerted;
         NotePlayerAttack(player);
+        using var celestialAttack = PlayerActionCurrent(player, action) ? BeginCelestialAttack(player, use.SkillId) : null;
         var distiller = await ConsumeMasterDistillerAsync(player, channelled: false,
-            still: () => PlayerActionCurrent(player, action));
+            still: () => PlayerActionCurrent(player, action), attack: true);
         RecordUsedSkillLocked(player, begun);
         player.RecentEvents.Record("attacked", begun);
         RecordFanaticismAttack(player, begun);
@@ -794,8 +795,11 @@ public static partial class Game
                     with { Rating = HandAccuracy(player, hand, playerStats, defaultExertedAccuracy) };
                 long defaultExertedIncreased = ExertedAttackIncreasedDamage(playerStats, ownPenetration, defaultTotalWarcries,
                     ancestralExerted: ancestralTargets > 0);
-                var defaultDamageStats = defaultExertedIncreased == 0 && distiller.PhysicalAsChaosPct == 0 ? playerStats
-                    : WithDefaultAttackDamageBonuses(playerStats, defaultExertedIncreased, distiller.PhysicalAsChaosPct);
+                int celestialCold = CelestialAttackCold(player, use.SkillId);
+                var defaultDamageStats = defaultExertedIncreased == 0 && distiller.PhysicalAsChaosPct == 0
+                    && celestialCold == 0 && distiller.AilmentDotMultiplierPlus == 0 ? playerStats
+                    : WithDefaultAttackDamageBonuses(playerStats, defaultExertedIncreased, distiller.PhysicalAsChaosPct,
+                        celestialCold, distiller.AilmentDotMultiplierPlus);
                 IEnumerable<(uint, int)> conversionStats = ownPenetration is null ? [] :
                     ownPenetration.Select(pair => (pair.Key, pair.Value));
                 var conversion = SupportedAttackDamage.WithWeaponGains(
@@ -1057,7 +1061,7 @@ public static partial class Game
                 if (!raged) raged = RageOnHitWithWeaponLocked(player, attack: true, melee: weapon.Melee, critical, weapon.ItemClass, target: m);
                 if (weapon.ItemClass is not null)
                 {
-                    RecordWeaponContactLocked(player, at, weaponContactSource);
+                    RecordWeaponContactLocked(player, at, weaponContactSource, critical);
                     if (m.Hostile)
                         RecordWeaponHitEventsLocked(player, m.PlayerHitAt, hand, weapon.ItemClass, weapon.LocalSources, critical);
                 }
@@ -2368,22 +2372,7 @@ public static partial class Game
                 return;
             double now = ProjectileWorldTime(player);
             origin = player.Walk.Position(now);
-            var own = SupportedSkill(player, skillId).Stats;
-            var playerStats = CharacterPlayerStats(player);
-            int travelPct = GolemStat(own, Stat.SkillMaximumTravelDistancePlusPct)
-                + GolemStat(playerStats, Stat.SkillMaximumTravelDistancePlusPct);
-            var resolvedAim = aim;
-            if (targetId is uint tid && player.Area.Monsters.TryGetValue(tid, out var target)
-                && !target.Dead && target.Life > 0 && target.Variety is { ObjectSize: >= 1 and <= 128 } variety)
-            {
-                var targetPos = target.Walk.Position(now);
-                if (InstantLocationSkill.ObjectAim(origin, targetPos, 1, variety.ObjectSize - 1) is { } trace)
-                    resolvedAim = trace.End;
-                else
-                    resolvedAim = targetPos;
-            }
-            if (!InstantLocationSkill.TryResolveLanding(player, origin, resolvedAim, travelPct, allowTerrainFallback: true, out landing))
-                landing = origin;
+            landing = WintryBlastLanding(player, skillId, origin, aim, targetId, now);
             if (landing != origin)
                 player.Walk.Teleport(landing.X, landing.Y, now);
         }
@@ -2394,6 +2383,48 @@ public static partial class Game
                 Immediate = true, ActionToken = actionToken, CooldownUse = cooldownUse, Repeat = repeat,
                 UseOverlay = new() { CriticalRoll = criticalRoll, Sacrifice = sacrifice, DamageMore = damageMore },
             });
+    }
+
+    static (int X, int Y) WintryBlastLanding(Player player, ushort skillId, (int X, int Y) origin,
+        (int X, int Y) aim, uint? targetId, double now)
+    {
+        var own = SupportedSkill(player, skillId).Stats;
+        int travelPct = GolemStat(own, Stat.SkillMaximumTravelDistancePlusPct)
+            + GolemStat(CharacterPlayerStats(player), Stat.SkillMaximumTravelDistancePlusPct);
+        if (targetId is uint id && player.Area.Monsters.TryGetValue(id, out var target)
+            && !target.Dead && target.Life > 0 && target.Variety is { ObjectSize: >= 1 and <= 128 } variety)
+        {
+            var position = target.Walk.Position(now);
+            aim = InstantLocationSkill.ObjectAim(origin, position, 1, variety.ObjectSize - 1)?.End ?? position;
+        }
+        return InstantLocationSkill.TryResolveLanding(player, origin, aim, travelPct, allowTerrainFallback: true, out var landing)
+            ? landing : origin;
+    }
+
+    static Action PrepareTriggeredWintryBlast(Player player, ProjectileSession session, ushort skillId,
+        (ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem, uint targetId,
+        (int X, int Y) aim, Func<bool> current, SpawnedMonster? brandedTarget)
+    {
+        var critical = CaptureSkillCriticalRoll(player, skillId);
+        var sacrifice = new SacrificeUse(player, skillId, gem.Effect, gem.Gem, triggered: true);
+        bool Current() => current() && sacrifice.Current && player.PlayerLife > 0 && !InTown(player);
+        return () => session.Enqueue(async () =>
+        {
+            if (!Current()) return;
+            var now = ProjectileWorldTime(player);
+            var origin = player.Walk.Position(now);
+            var landing = WintryBlastLanding(player, skillId, origin, aim, targetId, now);
+            if (landing != origin)
+            {
+                if (await CommitTravelLanding(player, landing, Current) is not { } departure) return;
+                origin = departure;
+            }
+            await Hit(origin);
+            if (landing != origin) await Hit(landing);
+        });
+
+        Task Hit((int X, int Y) centre) => AreaSkillHitForUse(null, player, skillId, gem, centre, centre,
+            immediate: true, sacrifice: sacrifice, criticalRoll: critical, triggeredCurrent: Current, brandedTarget: brandedTarget);
     }
 
     // Aura skills toggle: the first cast reserves their mana and puts their buff on the player, the next cast turns them
@@ -2668,7 +2699,7 @@ public static partial class Game
                 _ = RunShieldChargeHits(player, token, charged, skillId, sequence, chargeAction, cooldownUse, cryExerted, criticalRoll, rallyingDamage);
             }
             if (onShieldChargeReady is null) StartCharge();
-            else onShieldChargeReady(StartCharge);
+            else onShieldChargeReady(WrapCelestialAttackScheduled(StartCharge));
             return Task.CompletedTask;
         }
         if (IsWhirlingBlades(effectId))
@@ -2706,7 +2737,7 @@ public static partial class Game
         double reoccurrenceMore = Math.Max(0, 1 + GolemStat(supported.Stats, Stat.SupportSpellRapidFireRepeatUseDamagePlusPctFinal) / 100d);
         int reoccurrenceBonusPerStep = seals > 0
             ? GolemStat(CharacterPlayerStats(player), Stat.AlternateAscendancyRapidFireSupportUseDamagePlusPctFinalPerReoccurance) : 0;
-        if (UsesProjectileRuntime(gem.Effect) && !IsVolcanicFissure(gem.Effect)
+        if (UsesProjectileRuntime(gem.Effect) && !IsVolcanicFissure(gem.Effect) && !IsDirectedFissure(SkillsFor(player).EffectId(gem.Effect))
             && !CremationEffect(SkillsFor(player).EffectId(gem.Effect)))
             return ScheduleGemProjectile(player, skillId, gem, to,
                 actionToken ?? cooldownUse?.ActionToken ?? player.ActionCount, recoveryGeneration, cooldownUse, criticalRoll,
@@ -2982,6 +3013,8 @@ public static partial class Game
         }
         if (SkillsFor(player).EffectId(gem.Effect) == VaalReaveEffect)
             StartVaalReave(player, supported.Stats);
+        var frostboltNova = effectId == FrostboltNovaEffect && spellRepeats > 0
+            ? new FrostboltNovaUse(player.ProjectileEpoch, spellRepeats) : null;
         double sealGap = seals == 0 ? 0 : (CastMs(player, gem.Effect, skillId) ?? 0) / 10000d;
         for (int release = 0; release <= Math.Max(spellRepeats, meleeRepeats) + seals; release++)
         {
@@ -3076,6 +3109,9 @@ public static partial class Game
                     RallyingDamage = rallyingDamage, TraumaUse = traumaUse, RepeatTargets = repeatTargets,
 
                     SuspendExtraAreas = suspendExtraAreas,
+                    // Unleash reoccurrences also have repeat == 0. They select their own centres without
+                    // replacing the original bolts that Spell Echo follows or shortening the cast hold again.
+                    FrostboltNova = centre == to && (release == 0 || repeat > 0) ? frostboltNova : null,
                 },
             }));
             Hit(to, spell && !channelled && release == 0 ? cascadeAreas : null);
@@ -4588,6 +4624,7 @@ public static partial class Game
             MaximumEnergyShield = player.EnergyShield.Maximum,
             MaximumMana = player.Pools.Mana,
             ExtraAvoidStunPct = extraAvoidStun,
+            HitRecently = player.RecentEvents.Happened(StatConditions.BeenHit, now),
         };
         double chance = PlayerHitRecovery.Chance(damage, player.Pools.LifeBasedHitThreshold, Get, hit);
         if (skillAvoidance > 0) chance *= (100 - skillAvoidance) / 100d;
@@ -5050,6 +5087,7 @@ public static partial class Game
         (int X, int Y) at, playerAt;
         at = m.Walk.Position(now); playerAt = player.Walk.Position(now);
         var explosionEquipment = playerKill ? CaptureKillEquipment(player, m, at, now) : default;
+        QueueDeathBurst(player, id, m, at);
         bool blocked = HardcoreProgressBlocked(player);
         await SendVaalSouls(player);
         // Every kill in a survivors run feeds the run's own experience, whoever landed it (survivors-mode.md).

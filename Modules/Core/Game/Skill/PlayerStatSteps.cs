@@ -206,6 +206,8 @@ public static partial class Game
             if (GetIn(stats, Stat.EsRegenerationPerMinutePctWhileStationary) is int stationaryRegen and not 0
                 && !player.Walk.Moving(now))
                 AddTo(stats, Stat.BaseEnergyShieldRegenerationRatePerMinutePct, stationaryRegen);
+            if (WeaponCriticalShieldRegeneration(player, now) is > 0 and var weaponCriticalRegen)
+                AddTo(stats, Stat.BaseEnergyShieldRegenerationRatePerMinutePct, weaponCriticalRegen);
             if (GetIn(stats, Stat.EnergyShieldRegenerationPctPerMinuteIfEnemyCursedRecently) is int cursedRegen and not 0
                 && player.RecentEvents.Happened(CursedEnemyRecently, now))
                 AddTo(stats, Stat.BaseEnergyShieldRegenerationRatePerMinutePct, cursedRegen);
@@ -239,6 +241,9 @@ public static partial class Game
                 if (armour < 100 && double.IsFinite(arrives))
                     StatsChangeIn(arrives + Math.Max(0, Math.Floor(now - arrives)) + 1 - now);
             }
+            int plantedTotemDamage = GetIn(stats, Stat.TotemDamagePlusPctIfHaventSummonedTotemInPast2Seconds);
+            if (plantedTotemDamage != 0 && !player.RecentEvents.Happened(TotemSummonedInPastTwoSeconds, now))
+                AddTo(stats, Stat.TotemDamagePlusPct, plantedTotemDamage);
             int totemSpeed = GetIn(stats, Stat.AttackAndCastSpeedPlusPctOnPlacingTotem);
             if (totemSpeed != 0 && player.RecentEvents.Happened(StatConditions.SummonedTotem, now))
             {

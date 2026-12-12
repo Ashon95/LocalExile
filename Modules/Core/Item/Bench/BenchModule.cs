@@ -87,23 +87,42 @@ static class BenchFeature
     {
         if (!LeagueFor(player).Rules.CraftingBench || player.CurrentHideoutScene is not null) return;
         if (HideoutCatalog.ByArea(player.Layout.Hash) is not null) return;
-        if (TownBench.In(player.Layout.Hash, player.Layout.Level?.Rooms) is not { } bench) return;
-        if (HideoutCatalog.TypeOf(bench.Type) is not var (components, states) || !HideoutObject.CanSerialize(components))
+        if (TownBench.In(player.Layout) is not { } bench) return;
+        byte[]? blob = TownBenchBlob(bench);
+        if (blob is null)
         {
-            Console.WriteLine($"[gateway] {player.Connection.Remote} crafting bench: {bench.Type} has no serialisable components (data/object-types.json)");
+            Console.WriteLine($"[gateway] {player.Connection.Remote} crafting bench: {bench.Type} has no serialisable components");
             return;
         }
         uint benchId = player.TakeObjectId();
-        var obj = new HideoutObject(bench.X, bench.Y, bench.Rotation, components, States: [.. states.Select(_ => 0)], Model: bench.Model)
-            { SharedTimers = HideoutCatalog.SharedTimers(bench.Type) };
         await global::Game.SendWorldCreate(player, benchId, InstanceEntities.CreateObject(benchId,
-            InstanceEntities.ObjectTypeHash(bench.Type), obj.Blob()),
+            InstanceEntities.ObjectTypeHash(bench.Type), blob),
             $"0x02bb create crafting bench 0x{benchId:x} at ({bench.X}, {bench.Y}) of {player.Layout.Id}");
         await global::Game.SendWorldRecord(player, benchId, InstanceProtocol.EnterWakeZone(benchId), $"0x01a9 crafting bench 0x{benchId:x} enters wake zone");
         player.CraftingBenchObject = benchId;
         player.CraftingBenchAt = (bench.X, bench.Y);
         global::Game.SetAreaBench(player, benchId, (bench.X, bench.Y));
         await RegisterStationaryCollision(player, benchId, bench.Type, bench.X, bench.Y, bench.Rotation, "bench", bench.Model);
+    }
+
+    static byte[]? TownBenchBlob(TownBench.Placement bench)
+    {
+        if (bench.Type == TownBench.MenagerieType)
+        {
+            var type = ObjectTypes.All().FirstOrDefault(entry => entry.Type == bench.Type);
+            if (type.Type is null || ObjectTypes.StateMachine(type.Row, ObjectTypes.SharedStates()) is not { } state) return null;
+            var components = ObjectTypes.Components(type.Row);
+            return QuestObject.CanSerialize(components, haveStateMachine: true)
+                ? (new QuestObject(bench.X, bench.Y, components, bench.Rotation, Model: bench.Model) { StateMachine = state }).Blob()
+                : null;
+        }
+
+        if (HideoutCatalog.TypeOf(bench.Type) is not { } definition) return null;
+        var (townComponents, states) = definition;
+        return HideoutObject.CanSerialize(townComponents)
+            ? (new HideoutObject(bench.X, bench.Y, bench.Rotation, townComponents, States: [.. states.Select(_ => 0)], Model: bench.Model)
+                { SharedTimers = HideoutCatalog.SharedTimers(bench.Type) }).Blob()
+            : null;
     }
 
     // C→S 0x24: approach the bench before opening the ordinary crafting window (0x7b kind 0x33, bench type 0).
@@ -165,7 +184,8 @@ static class BenchFeature
     internal static async Task CraftBench(Player player, (int Recipe, bool Bound) request)
     {
         if (!LeagueFor(player).Rules.CraftingBench || !player.BenchOpen || player.CraftingBenchObject == 0) return;
-        if (Bench.Find(request.Recipe) is { Unlocks.Count: > 0 } chosen
+        var recipe = Bench.Find(request.Recipe);
+        if (recipe is { Unlocks.Count: > 0 } chosen
             && !chosen.Unlocks.All(id => player.Character.LeagueQuestFlags.Contains(id)))
         {
             Console.WriteLine($"[gateway] {player.Connection.Remote} <= 0x015d bench recipe {request.Recipe} ({chosen.Name}) refused: recipe not unlocked");
@@ -175,7 +195,16 @@ static class BenchFeature
         }
         var items = ItemsOf(player);
         var stash = PersonalStashOf(player);
-        var result = ItemMoves.CraftAtBench(items, stash, Bench, request.Recipe, AreaRng(player));
+        Func<Item, Random, Item?>? chanceUnique = null;
+        if (recipe is { Action: 7 })
+        {
+            var itemCatalog = ItemsFor(player);
+            var uniqueCatalog = UniquesFor(player);
+            var drops = DropsFor(player);
+            OrbOfChanceUnique.PreparePools(itemCatalog, uniqueCatalog, drops);
+            chanceUnique = (target, rng) => OrbOfChanceUnique.TryRollUnique(itemCatalog, uniqueCatalog, drops, target, rng);
+        }
+        var result = ItemMoves.CraftAtBench(items, stash, Bench, request.Recipe, AreaRng(player), chanceUnique);
         if (result is null)
         {
             var target = items.Items(PlayerInventories.CraftingBench).Select(i => i.Item).FirstOrDefault();

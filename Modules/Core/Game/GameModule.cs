@@ -452,6 +452,10 @@ public sealed class GameModule : IModule, IDisposable
         GameEvents.AreaTick.Add(id, GameEvents.InArea(global::DominusEncounter.Area, global::DominusEncounter.Tick));
         module.Lifetime.Own(global::DominusEncounter.CleanupOnUnload());
         GameEvents.PlayerLeaving.Add(id, (player, _) => global::DominusEncounter.Leaving(player));
+        module.Lifetime.Own(MonsterKitHooks.AddEffectFilter((variety, effect, _) => !Rules.UsesPalaceChillingBond(variety, effect)));
+        GameEvents.AreaTick.Add(id, Rules.GuardianAreaTick("MapWorldsPalace", Rules.TickPalaceChillingBond));
+        GameEvents.AreaTick.Add(id, Rules.GuardianAreaTick("MapAtlasPalace", Rules.TickPalaceChillingBond));
+        GameEvents.PlayerLeaving.Add(id, (player, _) => Rules.LeavePalaceBond(player));
         GameEvents.AreaTick.Add(id, GameEvents.InArea(global::PietyLunarisEncounter.Area, global::PietyLunarisEncounter.Tick));
         module.Lifetime.Own(global::PietyLunarisEncounter.CleanupOnUnload());
         GameEvents.PlayerLeaving.Add(id, (player, _) => global::PietyLunarisEncounter.Leaving(player));
@@ -497,6 +501,7 @@ public sealed class GameModule : IModule, IDisposable
         GameEvents.PlayerEntered.Add(id, global::MaoKun.Enter);
         GameEvents.ObjectUse.Add(id, global::MaoKun.Use);
         GameEvents.AreaTick.Add(id, GameEvents.InArea(global::MaoKun.Area, global::MaoKun.Tick));
+        GameEvents.AreaTick.Add(id, GameEvents.InArea(global::TwilightTemple.Area, global::TwilightTemple.Tick));
         // Act 6-10 dedicated campaign boss encounter controllers.
         global::Act6To8Encounters.Register(module);
         global::Act9To10Encounters.Register(module);

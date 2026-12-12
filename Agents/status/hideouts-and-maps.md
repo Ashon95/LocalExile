@@ -36,7 +36,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   it. Every character has the epilogue quest flag `EndGameAvailable`, without which the client refuses Atlas activation
   (until Kitava earns it, only in a hideout and the maps, so the Epilogue's gates stay shut; checked offline).
   Live 2026-10-29: selecting Estuary opened Estuary; Cells is the default.
-  Basic monster map drops use a local approximation.
+  Monster map drops use a local approximation. Previews preserve equity, and final bosses roll each reward once.
   Atlas passive tree foundation (2026-10-30): the three saved presets are sent with their node lists and point budget
   (S→C 0x3d); C→S 0x3e/0x3f allocate/refund nodes and save them; `/atlas_tree` opens the tree and
   `/atlas_points <n>` sets the dev budget. Live: with 30 points, three "Map Drop Chance" nodes allocated and the
@@ -46,7 +46,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   holds the Atlas graph (client.db `passive_graph*`, graph `atlas`) and refuses an allocation off the graph, of an
   icon-only node (the masteries), or not touching the start or an allocated node, and a refund that cuts allocated nodes
   off from the start (`AtlasPassives.CanAllocate/CanRefund`; not yet tried live). A save's old nodes are kept
-  as they are. The active preset is saved (module data `atlas.active`), picked with a tab (C→S 0x2a8) and sent last
+  as they are. A preset with unavailable nodes keeps its saved allocations and is read-only until it can reload.
+  The active preset is saved (module data `atlas.active`), picked with a tab (C→S 0x2a8) and sent last
   so the client ends on it; the lists are sorted; the budget adds node-granted points (Unwavering Vision). A refund
   spends one respec point (`atlas.respec`, starting at 0) and an Orb of Unmaking (Kirac's shop) grants one
   ([15](../docs/protocol/15-progression.md) §2; not yet tried live). Trees II and III unlock at 50 and 100 completed
@@ -84,6 +85,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   live in 3.29.3d).
   Code: `AtlasCatalog.cs`, `AtlasPassives.cs`, `AtlasProgress.cs`, `MapDevice.cs`, `ItemDrops.cs`, `InstanceItems.cs`.
   Docs: [21](../docs/protocol/21-hideouts.md), [re/013](../docs/re/013-atlas-progress.md), [maps](../docs/game/maps.md), [05](../docs/protocol/05-inventories-and-ui.md).
+- Twilight Temple guard rooms unlock either wing. Caer Blaidd's guardians each open their own gate.
 - Portal Scroll and the Portal skill (its 2.5 s cast): outside towns and hideouts a portal opens beside the player,
   replacing the previous one; from a map it leads to the hideout, anywhere else to the last town.
   That town or hideout gets a portal back, which brings the player to the portal's cell of the same instance;
@@ -163,8 +165,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   map (boss fragment sets, invitations); not yet checked in game.
 - The device refuses a map below the node's tier (T16 with a Voidstone), no bonus objective below it; Astrolabes and
   Memory Threads are refused on Nightmare and unique nodes. With a Voidstone acquired, Standard completions also
-  complete every normal node of the same or lower tier ([maps](../docs/game/maps.md#in-this-server-today)); checked
-  live.
+  complete every normal and unique map node of the same or lower tier, with bonus objectives and points when the run
+  met its own bonus, announced node by node ([maps](../docs/game/maps.md#in-this-server-today)) (robot-checked).
 
 - **Settlers of Kalguur / Kingsmarch (`Modules/Core/Content/Settlers`, verified live in 3.29.3d):** Karui Shores
   Johan/Faustus intro & tutorial quests, native `kingsmarch.arm` `0x02bb` hub (349 objects, zero client patches),
@@ -210,6 +212,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Delirium 3.29: Omniphobia/Kosis scale with deliriousness (not checked in the client).
 - Simulacrum and mirror rewards include Labyrinth and leave out Legion and Abyss (not checked in the client).
 - One rule keeps retired Delirium Orbs out of the mirror, Simulacrum and Harvest; none drop in delirious maps.
+- Map rewards apply Skittering Darkness, Votive Hoard, Corrupted Gaze, Legion chest spreads and Unending Nightmare.
 - The fog pauses for strongboxes, Essence fights and hurt red beasts near any living party member.
 - Fog monsters' less damage taken = deliriousness x0.8 unique, x0.9 rare, x0.96 normal, x1 magic up to 96% (poewiki).
 - The mirror's living fog monsters leave the area when the encounter ends (robot-checked).
@@ -282,7 +285,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   ([encounters](../docs/game/league-encounters.md)); remaining families still report provider diagnostics.
   Resplendent Tempests and Wildwood Wisps apply typed effects and rewards; unexported curves use replica balance.
   Terrors' boss kit skills inherit map damage, speed, projectile and area modifiers alongside their default attacks.
-  Bestiary captures persist per account and league; mission identities and claims survive module reload.
+  Bestiary captures persist per account and league; mission identities and claims survive module reload, and Einhar
+  missions drive the native HUD tracker (`S→C 0x015f` `NonQuestTrackerRecord`, entry and capture count verified live).
   Mission beasts cannot die: their life stops at 1, they are held, and 1.8 s later the capture, harpoon and loot come
   together; the beast is removed 6.8 s after the net (official capture). The netted beast carries the trapped, captured
   and disappearing buffs; Einhar's net throw is not shown yet. Mission beasts show a Bestiary minimap icon until the
@@ -341,8 +345,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   and Dannig (discounted exchanges `0x0173`) persist stock across restarts and refresh via `0x0171`
   ([protocol](../docs/protocol/21-hideouts.md#expedition-logbooks-explosives-and-vendors-3293cd)).
   Map and Act 6 Coast encounters are client-verified; Logbook, subarea, boss and vendor flows need live checks.
-- Incursion: per-instance past rooms and portals, one architect choice per room and Time Dilation; temple pending.
-- Betrayal (Jun, map master mission): Transportation or Intervention, kneel, MakeChoice; board pending.
+- Incursions have per-instance past rooms and portals, one architect choice per room and Time Dilation.
+  A Stone of Passage opens a selected connection and removes its door. The present-day temple is pending.
+- All four Betrayal map missions use the member choice flow ([league encounters](../docs/game/league-encounters.md)).
   A completed mission sets LQF 592 (Jun's Invite to Hideout); Jun stands in the Oasis vault, Highgate, Karui Shores.
 
 - Sacred Grove (Harvest): the map rolls it from the composed area stats (Atlas, scarabs, sextants, Idols), on `.dgr`
@@ -365,7 +370,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   Live 2026-11-18 (tier 16 Cage): the gate labelled "The Sacred Grove" leads in and back; the grove needs the client's
   HarvestRules ruleset (listed in 0x1d), without which an Extractor crashes the client once targetable; a Collector shows its
   seed list, one click hatched 23 Vivid monsters and withered the pair, and their lifeforce reached the Horticrafting
-  Station. Oshabi's fight ran in the client from the soul tree to the altar (four colours, adds, rewards, Bloodline
+  Station. The Sacred Blossom fight records Oshabi's Atlas node once per account and league.
+  Oshabi's fight ran in the client from the soul tree to the altar (four colours, adds, rewards, Bloodline
   selector). Not compared with a retail capture: Oshabi's state sequence (soul tree progression, interactable, emerge, energy and colour stages, death; her emerge,
   travelling and repeat_fight states).
 
@@ -381,7 +387,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   Docs: [Legion](../docs/game/legion.md).
 
 - Blight: pump, lanes, Fast-Forward (`0x0264`), Blight HUD (`0x0266`–`0x0269`, decoded from 3.29.3d readers), all 30
-  towers, themed waves/bosses, Blighted/Blight-ravaged maps (`AtlasNode 144` `0xf0bc`), all 9 Scarabs, Atlas passives,
+  towers, themed waves/bosses, the pump's loot explosion (lane monsters' drops burst from it on win or loss; the bank
+  survives a module reload in the instance snapshot and is lost on Gateway restart),
+  Blighted/Blight-ravaged maps (`AtlasNode 144` `0xf0bc`), all 9 Scarabs, Atlas passives,
   Cassia (`NpcUsesLeagueFlags`, completion-gated anointing), anointing (`0x007b` `0x28`/`0x00f4`/`0x026b`), Oil
   Extractor, and spores (live-verified on 3.29.3d for Blighted/Blight-ravaged maps, regular map + Scarab, towers, waves,
   chests, Cassia anointing, and Oil Extractor; HUD live check pending).
@@ -501,8 +509,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   Chart and border stats apply per cell on Charts and Voyages: pack size, Sulphur, experience, magic extra mods,
   combat affixes, Soul Eater, free lanterns, Strongboxes, Essence monoliths, Torment cages, Izaro altars, Treasure
   Anchors, minibosses, rare-monster drops and post-roll drop conversions.
-  Not applied: Wildwood Wisps, Pantheon rare mods, rare fracture-on-death, Friendly Jellyfish AI, wealthy barrel
-  clusters, and highly fishy.
+  Voyage ground patches return in their chart cells after module reloads.
+  Friendly Jellyfish spawn with chart packs but lack their special AI.
+  Wildwood Wisps, Pantheon rare mods, rare fracture-on-death, wealthy barrel clusters and highly fishy remain open.
   The Active Voyage window (0x7b kind 0x72) and Bathysphere descent countdown (0x162) are wired (live check pending).
   A new instance of an encounter area (`/goto DeepwaterEncounter`, `/goto DeepwaterEncounterVoyage`) gets a random grid
   of the Sandy, Coral Forest and Coral Reef rooms (one room, or a 3 × 3 Voyage) with The Sovereign in it, sent in
@@ -606,12 +615,13 @@ Part of [Status](../Status.md); what to build next in this area is in
     Its shared window requires permanent achievement set 2 in AreaInstance; an empty list hides all its tabs.
     Azurite, upgrade levels and flare/dynamite counts persist per account/league with atomic costs, caps and rollback.
     Server transactions have automated coverage; live purchases remain unverified because the current balance is zero.
-    Equipment stats and depths (`0x0228`) are sent in Delve areas, and in-mine Flare/Dynamite throwing (`0x0190` /
-    `0x022f`) works; darkness damage and Fractured Walls remain partial.
+    Delve areas receive equipment stats and depths (`0x0228`). In-mine Flare/Dynamite throwing (`0x0190` /
+    `0x022f`) is wired. Darkness stacks, life loss and recovery of light were checked live with generated rails.
+    Flares, Dynamite, depth scaling and monster immunity await live checks. Fractured Walls remain partial.
   - Delve chart routes now persist completed points/edges and the last successful checkpoint per account/league.
     The entrance layout is used only for the first trip; later edges connect two mine checkpoint rooms in the selected
     direction. Later trips generate fresh native Mines windows with new seeds, varied rooms and authored rail shapes;
-    account history rejects repeated geometry/routes and prevents minimap reuse. Other biomes remain unfinished. Successful destinations expand
+    account history rejects repeated geometry/routes and prevents minimap reuse. Successful destinations expand
     chart blocks down and sideways. A complete neighbour halo preserves the native five-cell fog fade across block corners.
     Each confirmation reaches its selected node, then the Crawler parks.
     Intermediate corridor cells are part of that journey and never become separate checkpoint stops.
@@ -634,8 +644,12 @@ Part of [Status](../Status.md); what to build next in this area is in
     DelveOwner enables chart continuity; Niko and Crawler center it on the last saved account checkpoint.
     Mine windows follow chart-cell origins so the underground position arrow follows the occupied checkpoint.
     Live Azurite shards (`0x0227`), trip cost (`0x022d`), completion ack (`0x022e`), full route `0x022c`, incremental
-    `0x0240`, entry `0x015b`, Crawler `0x01b9`, and in-place multi-run routes are wired (live check pending).
-    General biome/encounter parity, darkness damage, and Fractured Walls remain partial.
+    `0x0240`, entry `0x015b`, Crawler `0x01b9`/`0x01bb` (`StopMovement`), and in-place multi-run routes are wired.
+    Live checks of Crawler stops and in-place trips are pending.
+    `DelveGeneration.cs` covers ten biomes, cross-biome seams, city chambers, boss sub-areas, obstructions, DarkChest
+    corridors, drill shafts and outer sealing. Biomes 0–6 use depth weights. Rail extraction uses 426 rooms in
+    `client.db`. The first mine matched the 3.29.3d client at seed 1. Two additional two-cell windows failed to
+    generate in local checks. Biome-specific encounters and Fractured Walls remain partial.
   - The Crawler stands on the rails by the mine entrance at (408, 310), facing 90°, on every entry (placed live
     2026-10-30); the stash and the guild stash stand at hub.arm's own lines, (357, 294) and (347, 292).
   - `/stash_place` and `/guild_stash_place <x> <y> <degrees>` move the stash and the guild stash of any area until the

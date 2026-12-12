@@ -211,6 +211,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   Blood Rain's Corrupted Blood clears on flask cleanse and respects the resulting protection window.
   Docs: [11](../docs/protocol/11-skills.md) §6.
 
+- Yorishi raises blocking ice walls on hit, Neglect's beams track then lock, and Palace totem links slow on contact.
+
 ## Partly working
 
 - Map boss scaling covers multi-phase and barless bosses without double-dipping, plus T17 and Uber tier curves.
@@ -273,6 +275,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   party markers, without map icons. Rucksack items fill from cell (0,0), the cell the client's Take Item checks.
   A duel won in the campaign recruits for that area and the next two (the map only in maps). A hired Mercenary is the
   owner's minion of kind `0x49` under the default attack, which shows its portrait and life bar top-left.
+  Mercenaries keep their build's armour art and speak during encounters, combat and roster changes.
+  A temporary recruit replaces the permanent follower until dismissal or expiry. Followers can be at most
+  20 levels above their owner.
   A surviving follower returns when its owner resurrects at a checkpoint in the same instance.
   In combat areas, the owner opens the follower's loadout from its portrait.
   Only permanent Mercenaries wait in town or a hideout (`hired_state` 2, with nameplates): a Luminary's at the town's
@@ -280,8 +285,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   decorations, which the editor moves and turns with their Mercenary in front.
   Generated gear uses general-drop bases only (no Heist, Breach, Kalandra or Atlas), armour of its own attributes, its
   build's weapon types and items within 70% of their level. A hired Mercenary on screen gets its owner's buff shrines
-  (not spell or lesser shrines) and every player aura reaching it (Defence panel included); it notices at MinAgroRange 105, chases to 200, leads with
-  its strongest no-cooldown attack (Smite included) and uses cooldown set-up skills when ready. Cyclone is not in its kit.
+  (not spell or lesser shrines) and every player aura reaching it (Defence panel included).
+  It notices enemies at MinAgroRange 105, chases to 200 and moves closer when a wall blocks targeted attacks.
+  It rotates attacks and uses cooldown skills when ready. Cyclone is not in its kit.
   Its strikes release their follow-ups (Frost Blades, Lightning Strike, Molten Strike, Wild Strike, Elemental Hit),
   its projectiles fly at their row's speed, Frost Bomb is a pulsing crystal and spells are cast in place; its other
   spells use the generic area and projectile shapes. Companion auras apply gear aura area, per-aura effect, pool
@@ -367,6 +373,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   Death-triggered skills such as the Noble Dead and Rhys of Abram soul explosions stay out of living monsters’ attack choices.
   Sword-and-shield Blood Champions fire their death daemon's blood projectile nova from where they died, shattered or
   not.
+  Bloodsoaked Fallen (sword-and-shield Blood Champions) burst at their "explode" death clip's contact (1.166 s)
+  and leave (`DeathBursts`, ESTIMATED: no retail capture).
   Arakaali's unsafe generic laser activators and entity-targeted `ArakaaliHide` stay out of generic kits; her dedicated
   controller supplies linked native turret rails, engagement-gated combat/relocation timers, and created
   `TeleportMarkerSerialized1..4` scene objects for native `ArakaaliHide[6885]` corner travel (with server-hidden fallback).

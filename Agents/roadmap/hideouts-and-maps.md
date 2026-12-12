@@ -8,8 +8,7 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
 
 Harvest, what is left: Refiner's Bargain's crops; the
 client questions (the Extractor/Irrigator state sequence after a crop starts, where seeds sit and what clears a hatched seed's plant; the crop label's button sends C→S 0x0275 with the Irrigator's id, which has no handler), and Oshabi's soul tree and boss state sequence captured live (the order of the three colours after
-Sacred, random here, and whether a Root Wall's TriggerableBlockage is sent blocked); AtlasNode 158 `OshabiBoss`'s
-completion (`HarvestLeagueBoss` has no `Bosses_MonsterVarietiesKeys`, so AtlasProgress never completes it); opening
+Sacred, random here, and whether a Root Wall's TriggerableBlockage is sent blocked); opening
 the Atlas RandomContent nodes (MapDeviceRecipes 74-89, whose RecipeItems hold the placeholder 3920) to reach the
 Overgrown Grove; Oshabi's Sacred Suffering
 ground and vine teleports; the recipes for influences, exchanges, divination cards, gem lenses, corrupted maps and
@@ -41,7 +40,8 @@ bench.
   content anomalies; Mansion (HeistMansion9) and the Caravan Syndicate Hideout need server-generated areas. The rest of
   the Atlas anomalies are done (see Status).
 - **Start:** live client verification of the remaining Act 11 Atlas endgame storylines, including Maven's corner;
-  the map stash tab's layout (18 A5); unique maps' own mechanics (Hall of Grandmasters' Grandmasters table,
+  the map stash tab's layout (18 A5); unique maps' own mechanics (Grandmaster build fidelity,
+  Mao Kun pirate conversion and ghost damage rewards,
   The Apex Assembly's own arm skills, the Synthesis mods' ambush chests and veiled drops); official drop pools.
 - **Open:** Nightmare Runes of the Searing Exarch, Shaper-Touched rares and Labyrinth Hazards' shield twins.
 - **Done when:** maps drop, are stored and run the 3.29 way, and the Atlas shows and saves progress live.

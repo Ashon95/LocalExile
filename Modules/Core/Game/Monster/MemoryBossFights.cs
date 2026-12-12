@@ -1,3 +1,4 @@
+using GameServer.Core;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.World;
 using static Game;
@@ -14,10 +15,9 @@ sealed class NeglectFight(uint id, SpawnedMonster boss, Player player) : AtlasBo
     const string IceWaveArt = Art + "ice_wave_primary.ao";
     const string LargeMarkerArt = Art + "large_marker.ao";
     const string LargeAoeArt = Art + "large_aoe.ao";
-    const string ColdBeamArt = Art + "cold_beam.ao";
-    const string LightningBeamArt = Art + "lightning_beam.ao";
     const string MeteorDropArt = Art + "meteor_drop.ao";
-    const string EyeLaserArt = Art + "eyelaser.ao";
+    const double BeamWidth = 4;
+    const double BeamTrackingDelay = .35, BeamLockDelay = .95, BeamFireDelay = 1.4;
 
     protected override string Name => "[IncarnationOfNeglect]";
     protected override ushort ImmunityRow => AtlasBosses.ShaperImmunityRow;
@@ -32,9 +32,61 @@ sealed class NeglectFight(uint id, SpawnedMonster boss, Player player) : AtlasBo
     bool intermission;
     int waves;
     double waveAt;
+    readonly List<ArenaBeam> beams = [];
+
+    internal sealed class BeamAim((int X, int Y) initial, double start)
+    {
+        public (int X, int Y) At { get; private set; } = initial;
+        public double TrackAt => start + BeamTrackingDelay;
+        public double LockAt => start + BeamLockDelay;
+        public bool Locked { get; private set; }
+
+        public void Update(double now, Func<double, (int X, int Y)>? target)
+        {
+            if (Locked || now < TrackAt) return;
+            if (target is not null) At = target(Math.Min(now, LockAt));
+            Locked = now >= LockAt;
+        }
+    }
+
+    sealed record ArenaBeam(Player Target, BeamAim Aim, (int X, int Y) Source, uint SourceObject,
+        uint Visual, bool Cold, double FireAt, MonsterAttack Attack)
+    {
+        public bool LinkedToTarget { get; set; }
+        public bool LockShown { get; set; }
+
+        public BeamEffectObject VisualAt(ushort row, uint target = 0) =>
+            new(Source.X, Source.Y, SourceObject, Aim.At.X * BeamEffectObject.WorldPerCell,
+                Aim.At.Y * BeamEffectObject.WorldPerCell, target, row);
+    }
 
     protected override async Task Ticks(Player player, double now)
     {
+        foreach (var beam in beams.ToArray())
+        {
+            var target = beam.Target;
+            bool targetPresent = !target.Closed && !target.LeavingArea && target.PlayerLife > 0
+                && ReferenceEquals(target.Area, player.Area);
+            beam.Aim.Update(now, targetPresent ? target.Walk.Position : null);
+            ushort preview = beam.Cold ? (ushort)597 : (ushort)596;
+            if (beam.Aim.Locked && !beam.LockShown)
+            {
+                beam.LockShown = true;
+                await All(InstanceEntities.BeamUpdate(beam.Visual, beam.VisualAt(preview)));
+            }
+            else if (!beam.Aim.Locked && now >= beam.Aim.TrackAt
+                && targetPresent != beam.LinkedToTarget)
+            {
+                beam.LinkedToTarget = targetPresent;
+                await All(InstanceEntities.BeamUpdate(beam.Visual, beam.VisualAt(preview, targetPresent ? target.Id : 0)));
+            }
+            if (now < beam.FireAt) continue;
+            beams.Remove(beam);
+            await All(InstanceEntities.BeamUpdate(beam.Visual, beam.VisualAt(beam.Cold ? (ushort)613 : (ushort)612)));
+            foreach (var peer in Watchers())
+                if (BeamCovers(peer.Walk.Position(now), beam.Source, beam.Aim.At))
+                    await Hit(peer, beam.Attack, beam.Source);
+        }
         foreach (var hit in pending.Where(p => p.At <= now).ToArray())
         {
             pending.Remove(hit);
@@ -64,10 +116,9 @@ sealed class NeglectFight(uint id, SpawnedMonster boss, Player player) : AtlasBo
         {
             nextBeam = now + 11;
             bool cold = AreaRng(player).Next(2) == 0;
-            var beam = Attack(player, cold ? AtlasBosses.NeglectLaserBeamEffect : AtlasBosses.NeglectLaserBeam2Effect);
-            Swing(player, cold ? AtlasBosses.NeglectLaserBeamEffect : AtlasBosses.NeglectLaserBeam2Effect);
-            await Effect(player, playerAt, cold ? ColdBeamArt : LightningBeamArt, 2.0, 1.5f);
-            pending.Add((now + 1.0, playerAt, 10, beam with { Damage = beam.Damage.Scale(1.3) }, EyeLaserArt));
+            int cast = cold ? AtlasBosses.NeglectLaserBeam2Effect : AtlasBosses.NeglectLaserBeamEffect;
+            SwingWith(player, Attack(player, cast) with { Damage = DamagePacket.Empty }, cast);
+            await StartBeam(player, target, now, cold, pos);
             return;
         }
         if (now >= nextNova && distance <= 26)
@@ -128,23 +179,46 @@ sealed class NeglectFight(uint id, SpawnedMonster boss, Player player) : AtlasBo
             return;
         }
         waves++;
-        var beam = Attack(player, AtlasBosses.NeglectBeamDamageEffect);
         foreach (var peer in Watchers())
-        {
-            var at = peer.Walk.Position(now);
-            await Effect(player, at, LargeMarkerArt, 1.3, 1.2f);
-            pending.Add((now + 1.1, at, 9, beam with { Damage = beam.Damage.Scale(1.3) }, MeteorDropArt));
-        }
+            await StartBeam(player, peer, now, (waves & 1) != 0, Stage(player));
         waveAt = now + 2.0;
         busyUntil = now + 1.6;
     }
 
-    protected override Task OnIntermissionAborted(Player player)
+    internal static bool BeamCovers((int X, int Y) player, (int X, int Y) source, (int X, int Y) aim) =>
+        LineDistance(player, source, aim) <= BeamWidth;
+
+    async Task StartBeam(Player player, Player target, double now, bool cold, (int X, int Y) centre)
+    {
+        var initial = target.Walk.Position(now);
+        var source = player.Layout.Near((centre.X + (cold ? -12 : 12), centre.Y));
+        double life = BeamFireDelay + .45;
+        uint cube = await Effect(player, source, Art + (cold ? "cold_cube_conjure.ao" : "lightning_cube_conjure.ao"), life);
+        uint visual = player.Instance.World.TakeObjectId();
+        var attack = Attack(player, AtlasBosses.NeglectBeamDamageEffect);
+        var damage = DamagePacket.Of(cold ? DamageType.Cold : DamageType.Lightning, attack.Damage.MinTotal, attack.Damage.MaxTotal);
+        var beam = new ArenaBeam(target, new(initial, now), source, cube, visual, cold, now + BeamFireDelay,
+            attack with { Damage = damage, Spell = true });
+        beams.Add(beam);
+        var link = beam.VisualAt(cold ? (ushort)597 : (ushort)596);
+        effects.Add((visual, now + life));
+        await All(InstanceEntities.CreateObject(visual, InstanceEntities.ObjectTypeHash(BeamEffectObject.TypePath), link.Blob()));
+        await All(InstanceProtocol.EnterWakeZone(visual));
+    }
+
+    protected override async Task OnIntermissionAborted(Player player)
     {
         intermission = false;
         waves = 0;
-        return Task.CompletedTask;
+        foreach (var beam in beams.ToArray())
+        {
+            await RemoveEffect(beam.Visual);
+            await RemoveEffect(beam.SourceObject);
+        }
+        beams.Clear();
     }
+
+    protected override void OnStop() => beams.Clear();
 }
 
 /// <summary>
@@ -1768,16 +1842,16 @@ sealed class DreadFight(uint id, SpawnedMonster boss, Player player) : MemoryBos
         });
     }
 
-    /// <summary>The boss comes back in <paramref name="stance"/>: its record takes the stance and it is created again
-    /// (the client has no stance order of its own for this actor; the cinematic returns it the same way).</summary>
-    async Task EnterStance(Player player, byte stance)
+    /// <summary>Switches the boss's <c>.act</c> stance in place via <c>S→C 0x01b5</c> (<see cref="InstanceProtocol.SetStance"/>)
+    /// and records the stance on <c>MonsterOrigins</c> for late joiners.</summary>
+    async Task EnterStance(Player player, byte stance, bool emitWhenZero = false)
     {
         if (player.Instance.World.MonsterOrigins.TryGetValue(id, out var origin))
             player.Instance.World.MonsterOrigins[id] = origin with { Object = origin.Object with { ActorStance = stance } };
-        if (stance == 0) return;
-        await SetWorldHidden(player, id, boss, true);
-        await SetWorldHidden(player, id, boss, false);
-        await SendToAreaMembers(Present(), peer => ShowBossLifeBar(id, boss, peer));
+        if (stance == 0 && !emitWhenZero) return;
+        await SendWorldRecord(player, id,
+            InstanceProtocol.SetStance(id, stance, InstanceProtocol.WorldOrderKey(id), 0xa001),
+            $"0x01b5 {Name} 0x{id:x} stance {stance}");
     }
 
     /// <summary>The phase ends: the end clip (the stance's ChangeToStance1) unless it was cut short, the stance record
@@ -1795,7 +1869,7 @@ sealed class DreadFight(uint id, SpawnedMonster boss, Player player) : MemoryBos
         portalGeneration++;
         double now = AreaTime(player);
         if (!aborted && !boss.Dead) await PlayBasic(player, id, boss.Walk.Position(now), "ChangeToStance1");
-        await EnterStance(player, 0);
+        await EnterStance(player, 0, emitWhenZero: aborted);
         await SetMonsterStateAsync(player, id, boss, "phased", 0);
         player.Area.Buffs.Clear(id, ImmunityRow, id);
         foreach (var (portal, _) in portals.ToArray()) await ClosePortal(player, portal, now: aborted);
